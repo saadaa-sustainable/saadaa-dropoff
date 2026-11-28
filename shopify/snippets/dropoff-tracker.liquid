@@ -1,0 +1,174 @@
+{%- comment -%}
+  SAADAA drop-off tracker
+  Sends three GA4 events so the drop-off dashboard can name the failing component:
+    js_error    a JavaScript error: message, script it came from, element clicked just before
+    rage_click  3+ quick clicks on the same element
+    dead_click  a click on a button, link or image after which nothing on the page changed
+  Every event carries: element, page_type, in_app (facebook / instagram / none).
+  Limits: each distinct error or element is sent once per page view, at most 8 events per page.
+
+  Install: add this file as snippets/dropoff-tracker.liquid, then in layout/theme.liquid
+  just before </body> add:   {% render 'dropoff-tracker' %}
+  GA4_ID below is the measurement ID found on saadaa.in (27 Nov 2026).
+{%- endcomment -%}
+<script>
+(function () {
+  try {
+    var GA4_ID = 'G-ZJ75SWX3K7'; // saadaa.in web stream; confirm in GA4 Admin > Data streams
+    var PAGE_TYPE = {{ request.page_type | json }};
+    var MAX_EVENTS = 8;
+
+    if (window.__saadaaDropoff) return;
+    window.__saadaaDropoff = true;
+
+    // GA4 may be loaded by the theme, by GTM or by Shopify's Google app (which runs in a
+    // sandbox the theme cannot reach), so make sure a gtag exists here. send_page_view
+    // false: this only adds events, it never counts an extra page view.
+    window.dataLayer = window.dataLayer || [];
+    if (typeof window.gtag !== 'function') {
+      window.gtag = function () { window.dataLayer.push(arguments); };
+      window.gtag('js', new Date());
+      var s = document.createElement('script');
+      s.async = true;
+      s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA4_ID;
+      document.head.appendChild(s);
+    }
+    window.gtag('config', GA4_ID, { send_page_view: false });
+
+    var ua = navigator.userAgent || '';
+    var IN_APP = /Instagram/i.test(ua) ? 'instagram' : /FBAN|FBAV|FB_IAB/i.test(ua) ? 'facebook' : 'none';
+
+    var sent = 0;
+    var seen = {};
+    function send(name, params, dedupeKey) {
+      if (sent >= MAX_EVENTS || seen[name + '|' + dedupeKey]) return;
+      seen[name + '|' + dedupeKey] = true;
+      sent++;
+      params.page_type = PAGE_TYPE || 'other';
+      params.in_app = IN_APP;
+      params.send_to = GA4_ID;
+      window.gtag('event', name, params);
+    }
+
+    // GA4 keeps at most 100 characters per value. Drop anything that could identify a
+    // shopper (emails, long numbers) from visible text.
+    function clean(text, max) {
+      return String(text || '')
+        .replace(/\s+/g, ' ')
+        .replace(/\S+@\S+/g, '[email]')
+        .replace(/\d{6,}/g, '#')
+        .trim()
+        .slice(0, max);
+    }
+
+    // "main-product > button.product-form__submit 'Add to cart'"
+    function describe(el) {
+      if (!el || el.nodeType !== 1) return '(none)';
+      var tag = el.tagName.toLowerCase();
+      var id = el.id && !/\d{3,}/.test(el.id) ? '#' + el.id : '';
+      var cls = typeof el.className === 'string'
+        ? el.className.split(/\s+/).filter(function (c) { return c && !/\d{3,}|active|open|hover|focus/i.test(c); }).slice(0, 2)
+        : [];
+      var label = el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') ||
+        (el.children.length < 4 ? el.textContent : '');
+      var section = el.closest('[id^="shopify-section"]');
+      var sec = section ? section.id.replace(/^shopify-section-/, '').replace(/^.*__/, '') : '';
+      var text = clean(label, 30);
+      return clean((sec ? sec + ' > ' : '') + tag + id + (cls.length ? '.' + cls.join('.') : '') +
+        (text ? " '" + text + "'" : ''), 100);
+    }
+
+    var CLICKABLE = 'a,button,[role="button"],input[type="submit"],input[type="button"],label,summary,select,img,svg';
+    function target(e) {
+      var t = e.target && e.target.nodeType === 1 ? e.target : e.target && e.target.parentElement;
+      return (t && t.closest(CLICKABLE)) || t;
+    }
+
+    // ---- JavaScript errors ----
+    var lastClick = { el: null, at: 0 };
+    function scriptOf(src) {
+      if (!src) return 'inline or unknown';
+      try {
+        var u = new URL(src, location.href);
+        return clean(u.hostname + '/' + u.pathname.split('/').pop(), 100);
+      } catch (x) { return clean(src, 100); }
+    }
+    function onError(message, source) {
+      var msg = clean(message, 100) || 'unknown error';
+      var src = /^script error\.?$/i.test(msg) ? 'another site (no detail)' : scriptOf(source);
+      var after = lastClick.el && Date.now() - lastClick.at < 2000 ? describe(lastClick.el) : '(no recent click)';
+      send('js_error', { error_message: msg, error_source: src, element: after }, msg + '|' + src);
+    }
+    window.addEventListener('error', function (e) {
+      if (e && e.target && e.target !== window && e.target.tagName) return; // failed image/script loads
+      onError(e && e.message, e && e.filename);
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) {
+      var r = e && e.reason;
+      onError('Unhandled promise: ' + (r && (r.message || r)), r && r.stack && (r.stack.match(/https?:\/\/[^\s)]+/) || [])[0]);
+    });
+
+    // ---- Rage and dead clicks ----
+    // A click "worked" if, within a second, something changed near it (same element or
+    // theme section) or a drawer, popup or menu opened. Changes elsewhere (countdown
+    // timers, carousels, chat widgets) are ignored, otherwise no click would ever look dead.
+    var OVERLAY = 'dialog,[role="dialog"],[aria-modal],details,cart-drawer,[class*="drawer"],[class*="modal"],[class*="popup"],[class*="menu"]';
+    var NOISE = /^(SCRIPT|STYLE|LINK|IFRAME|NOSCRIPT|META)$/;
+    var pending = [];
+    function regionOf(el) { return el.closest('[id^="shopify-section"],form,header,nav') || el; }
+    function responds(m, w) {
+      var node = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      if (!node) return false;
+      if (w.region.contains(node) || node.contains(w.el)) return true;
+      if (m.type === 'attributes' && node.matches && node.matches(OVERLAY)) return true;
+      if (m.type === 'childList' && (node === document.body || node === document.documentElement)) {
+        for (var i = 0; i < m.addedNodes.length; i++) {
+          var n = m.addedNodes[i];
+          if (n.nodeType === 1 && !NOISE.test(n.tagName)) return true;
+        }
+      }
+      return false;
+    }
+    if (window.MutationObserver) {
+      new MutationObserver(function (list) {
+        if (!pending.length) return;
+        list.forEach(function (m) {
+          pending.forEach(function (w) { if (!w.hit && responds(m, w)) w.hit = true; });
+        });
+      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    }
+    var leaving = false;
+    window.addEventListener('pagehide', function () { leaving = true; });
+    window.addEventListener('beforeunload', function () { leaving = true; });
+
+    var burst = { el: null, n: 0, first: 0 };
+    document.addEventListener('click', function (e) {
+      try {
+        var el = target(e);
+        if (!el) return;
+        var now = Date.now();
+        lastClick = { el: el, at: now };
+
+        if (burst.el === el && now - burst.first < 1000) {
+          burst.n++;
+          if (burst.n === 3) send('rage_click', { element: describe(el) }, describe(el));
+        } else {
+          burst = { el: el, n: 1, first: now };
+        }
+
+        if (!el.matches || !el.matches(CLICKABLE) || el.matches('input,select,textarea')) return;
+        var watch = { el: el, region: regionOf(el), hit: false };
+        pending.push(watch);
+        var url = location.href;
+        setTimeout(function () {
+          pending.splice(pending.indexOf(watch), 1);
+          if (leaving || watch.hit || location.href !== url) return;
+          if (document.activeElement && document.activeElement.matches &&
+              document.activeElement.matches('input,select,textarea')) return;
+          send('dead_click', { element: describe(el) }, describe(el));
+        }, 1000);
+      } catch (x) { /* never break the store */ }
+    }, true);
+  } catch (err) { /* never break the store */ }
+})();
+</script>
