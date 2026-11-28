@@ -11,6 +11,21 @@ const SET_LABELS: Record<ClaritySet, string> = {
 };
 const MIN_SAMPLE = 100;
 
+/** Value with its change in percentage points against yesterday's same breakdown. */
+function Pct({ now, before, digits = 1 }: { now: number | null; before: number | null | undefined; digits?: number }) {
+  const d = now !== null && before !== null && before !== undefined ? now - before : null;
+  return (
+    <>
+      {pct(now, digits)}
+      {d !== null && (
+        <div className="muted" title="Change vs yesterday, in percentage points">
+          {d > 0 ? '▲ +' : d < 0 ? '▼ −' : ''}{Math.abs(d).toFixed(digits)} pts
+        </div>
+      )}
+    </>
+  );
+}
+
 function segmentName(s: ClaritySegment, set: ClaritySet) {
   const parts =
     set === 'pages' ? [s.page]
@@ -31,6 +46,7 @@ export default async function FrustrationPage({ searchParams }: { searchParams: 
     .sort((a, b) => (b.score ?? 0) * b.sessions - (a.score ?? 0) * a.sessions)
     .slice(0, 60);
   const meta = data?.run.clarityMeta;
+  const prev = data?.previous ?? null;
 
   return (
     <div className="stack">
@@ -38,7 +54,8 @@ export default async function FrustrationPage({ searchParams }: { searchParams: 
         <div>
           <h1 className="page-title">Frustration</h1>
           <div className="page-subtitle">
-            Microsoft Clarity, rolling last 24 hours. Each 3-hour run fetches one breakdown in rotation.
+            Microsoft Clarity, rolling last 24 hours, compared with the same breakdown a day earlier.
+            Each 3-hour run fetches one breakdown in rotation.
           </div>
         </div>
         {clarityUrl && <a className="button" href={clarityUrl} target="_blank" rel="noreferrer">Open recordings in Clarity ↗</a>}
@@ -69,6 +86,12 @@ export default async function FrustrationPage({ searchParams }: { searchParams: 
             </div>
           )}
 
+          {!prev && (
+            <div className="banner info">
+              <span>The comparison with yesterday appears once this breakdown has been fetched on two days in a row.</span>
+            </div>
+          )}
+
           <Card
             title={SET_LABELS[set]}
             sub={`Share of sessions with each signal. Segments need ${MIN_SAMPLE}+ sessions behind the percentages; biggest problems first (frustration score × sessions).`}
@@ -86,20 +109,23 @@ export default async function FrustrationPage({ searchParams }: { searchParams: 
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((s) => (
+                    {rows.map((s) => {
+                      const y = prev?.byKey.get(s.key);
+                      return (
                       <tr key={s.key}>
                         <td className={set === 'pages' ? 'cell-path' : 'strong'}>{segmentName(s, set)}</td>
                         <td>{s.device}</td>
                         <td className="num">{int(s.sessions)}</td>
-                        <td className="num">{pct(s.script)}</td>
-                        <td className="num">{pct(s.quickback)}</td>
-                        <td className="num">{pct(s.dead)}</td>
-                        <td className="num">{pct(s.rage)}</td>
-                        <td className="num">{pct(s.errorClick)}</td>
-                        <td className="num">{pct(s.scrollDepth, 0)}</td>
+                        <td className="num"><Pct now={s.script} before={y?.script} /></td>
+                        <td className="num"><Pct now={s.quickback} before={y?.quickback} /></td>
+                        <td className="num"><Pct now={s.dead} before={y?.dead} /></td>
+                        <td className="num"><Pct now={s.rage} before={y?.rage} /></td>
+                        <td className="num"><Pct now={s.errorClick} before={y?.errorClick} /></td>
+                        <td className="num"><Pct now={s.scrollDepth} before={y?.scrollDepth} digits={0} /></td>
                         <td className="num">{seconds(s.activeTime)}</td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

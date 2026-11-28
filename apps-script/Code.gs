@@ -102,8 +102,10 @@ function run_(force) {
     }
 
     var totals = null;
+    var totalsYesterday = null;
     try {
       totals = fetchTotals_(cfg, win);
+      totalsYesterday = fetchTotals_(cfg, windows[1]);
     } catch (totalsErr) {
       console.error('GA4 totals failed (report continues without revenue): ' + totalsErr);
     }
@@ -126,7 +128,7 @@ function run_(force) {
     if (!force) props.setProperty('STATE_LAST_WINDOW_END', String(win.endMs));
 
     try {
-      storeRun_(cfg, win, force, funnelResult, pageResult, clarity, totals);
+      storeRun_(cfg, win, force, funnelResult, pageResult, clarity, totals, totalsYesterday);
     } catch (storeErr) {
       console.error('Supabase store failed (report was still sent): ' + storeErr);
     }
@@ -378,7 +380,12 @@ function analyzeFunnel_(cfg, current, baselines) {
     return ((current[b] || {})[pv] || 0) - ((current[a] || {})[pv] || 0);
   });
 
-  function build(name, cur, bases) {
+  // Yesterday's same slot on its own (the dashboard compares against it), besides the
+  // yesterday + last week average that drives the Slack flags.
+  var yesterday = baselines[0] || {};
+  var hasYesterday = (sumDevices_(yesterday)[pv] || 0) > 0;
+
+  function build(name, cur, bases, yd) {
     var line = { device: name, steps: [], flags: 0 };
     for (var i = 0; i < stages.length; i++) {
       var s = stages[i];
@@ -386,9 +393,11 @@ function analyzeFunnel_(cfg, current, baselines) {
       var baseCount = 0;
       bases.forEach(function (b) { baseCount += b[s.key] || 0; });
       var step = { label: s.label, count: count, baseAvg: nBase ? baseCount / nBase : null,
-        rate: null, baseRate: null, change: null, flag: '' };
+        rate: null, baseRate: null, change: null, flag: '',
+        yCount: hasYesterday ? (yd[s.key] || 0) : null, yRate: null };
       if (i > 0) {
         var prev = stages[i - 1].key;
+        if (hasYesterday && (yd[prev] || 0) > 0) step.yRate = (yd[s.key] || 0) / yd[prev];
         var denom = cur[prev] || 0;
         var baseDenom = 0;
         bases.forEach(function (b) { baseDenom += b[prev] || 0; });
@@ -409,13 +418,15 @@ function analyzeFunnel_(cfg, current, baselines) {
     return line;
   }
 
-  var lines = [build('all devices', sumDevices_(current), usable.map(sumDevices_))];
+  var lines = [build('all devices', sumDevices_(current), usable.map(sumDevices_), sumDevices_(yesterday))];
   devices.forEach(function (name) {
-    lines.push(build(name, current[name] || {}, usable.map(function (b) { return b[name] || {}; })));
+    lines.push(build(name, current[name] || {}, usable.map(function (b) { return b[name] || {}; }),
+      yesterday[name] || {}));
   });
 
   return { lines: lines, nBase: nBase, noData: noData, incomplete: incomplete,
-    curTotal: curTotal, baseAvgTotal: baseAvgTotal };
+    curTotal: curTotal, baseAvgTotal: baseAvgTotal,
+    yesterdayTotal: hasYesterday ? sumDevices_(yesterday)[pv] : null };
 }
 
 function analyzePages_(cfg, current, baselines, incomplete) {
@@ -431,10 +442,15 @@ function analyzePages_(cfg, current, baselines, incomplete) {
     return { views: v, atc: a };
   }
 
+  var yesterday = baselines[0] || {};
+  var hasYesterday = Object.keys(yesterday).length > 0;
+
   function describe(row, key) {
     var base = baseFor(key);
+    var y = yesterday[key] || { views: 0, atc: 0 };
     var item = {
       path: row.path, device: row.device, views: row.views, atc: row.atc,
+      yViews: hasYesterday ? y.views : null, yAtc: hasYesterday ? y.atc : null,
       rate: row.views > 0 ? row.atc / row.views : null,
       baseViewsAvg: nBase ? base.views / nBase : 0,
       baseRate: base.views > 0 ? base.atc / base.views : null,
@@ -889,7 +905,7 @@ function round_(n, digits) {
 }
 
 /** Writes one run to Supabase in a single atomic call (public.ingest_run). */
-function storeRun_(cfg, win, force, fr, pr, clarity, totals) {
+function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday) {
   if (!cfg.SUPABASE_URL || !cfg.SUPABASE_SECRET_KEY) return;
 
   var stages = stageList_(cfg);
@@ -899,7 +915,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals) {
       funnel.push({
         device: line.device, step_index: i, event_name: stages[i].key, label: s.label,
         sessions: s.count, baseline_avg: round_(s.baseAvg, 2), rate: round_(s.rate, 6),
-        baseline_rate: round_(s.baseRate, 6), change: round_(s.change, 6), flag: s.flag
+        baseline_rate: round_(s.baseRate, 6), change: round_(s.change, 6), flag: s.flag,
+        yesterday_sessions: s.yCount, yesterday_rate: round_(s.yRate, 6)
       });
     });
   });
@@ -914,7 +931,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals) {
       path: p.path, device: p.device, views: p.views, add_to_cart: p.atc,
       rate: round_(p.rate, 6), baseline_views_avg: round_(p.baseViewsAvg, 2),
       baseline_rate: round_(p.baseRate, 6), change: round_(p.change, 6),
-      impact: round_(p.impact, 2), is_product: p.isProduct, is_watched: p.isWatched, flag: p.flag
+      impact: round_(p.impact, 2), is_product: p.isProduct, is_watched: p.isWatched, flag: p.flag,
+      yesterday_views: p.yViews, yesterday_add_to_cart: p.yAtc
     };
   });
 
@@ -929,6 +947,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals) {
     revenue: totals ? round_(totals.revenue, 2) : null,
     page_view_sessions: fr.curTotal,
     baseline_page_view_sessions: round_(fr.baseAvgTotal, 2),
+    yesterday_sessions: totalsYesterday ? totalsYesterday.sessions : null,
+    yesterday_page_view_sessions: fr.yesterdayTotal,
     clarity_status: clarity.status,
     clarity_note: clarity.note || null,
     clarity_set: clarity.set || null,

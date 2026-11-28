@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { getFunnel, getPageStats, getRun, getRuns, type FunnelStep } from '@/lib/data';
+import { cmpLabel, getFunnel, getPageStats, getRun, getRuns, type FunnelStep } from '@/lib/data';
 import { change, int, rate, windowLabel } from '@/lib/format';
 import { Card, DataStateBadge, Empty, FlagBadge } from '@/components/ui';
 import FunnelBars from '@/components/FunnelBars';
@@ -17,7 +17,9 @@ export default async function FunnelPage({
   const [run, recent] = await Promise.all([getRun(runId), getRuns(7)]);
   if (!run) return <Card title="Funnel"><Empty>No run found.</Empty></Card>;
 
-  const [steps, pages] = await Promise.all([getFunnel(run.id), getPageStats(run.id, true)]);
+  const [steps, pages] = await Promise.all([getFunnel(run), getPageStats(run, true)]);
+  const cmp = cmpLabel(run);
+  const Cmp = cmp[0].toUpperCase() + cmp.slice(1);
   const devices = [...new Set(steps.map((s) => s.device))]
     .sort((a, b) => rank(a) - rank(b));
   const device = sp.device && devices.includes(sp.device) ? sp.device : 'all devices';
@@ -32,7 +34,8 @@ export default async function FunnelPage({
         <div>
           <h1 className="page-title">Funnel</h1>
           <div className="page-subtitle">
-            {windowLabel(run.windowStart, run.windowEnd)}, compared with the same slot yesterday and 7 days ago
+            {windowLabel(run.windowStart, run.windowEnd)}, compared with
+            {cmp === 'yesterday' ? ' the same 3 hours yesterday' : ' the usual for this slot (stored before the yesterday comparison existed)'}
           </div>
         </div>
         <form className="filters" action="/funnel">
@@ -58,11 +61,11 @@ export default async function FunnelPage({
         ))}
       </nav>
 
-      <Card title={`Sessions per step, ${device}`} sub="Hover a step for the usual numbers">
-        {byDevice(device).length ? <FunnelBars steps={byDevice(device)} /> : <Empty>No data for this device.</Empty>}
+      <Card title={`Sessions per step, ${device}`} sub={`Hover a step for ${cmp}'s numbers`}>
+        {byDevice(device).length ? <FunnelBars steps={byDevice(device)} cmpLabel={cmp} /> : <Empty>No data for this device.</Empty>}
       </Card>
 
-      <Card title="Step conversion by device" sub="Share of the previous step that continued; change is relative to the usual rate" flush>
+      <Card title="Step conversion by device" sub={`Share of the previous step that continued, vs ${cmp}; change is relative`} flush>
         <div className="table-wrap">
           <table className="data">
             <thead>
@@ -82,7 +85,7 @@ export default async function FunnelPage({
                       <td key={d} className="num">
                         {i === 0 ? int(s.sessions) : (
                           <>
-                            <div>{rate(s.rate)} <span className="muted">vs {rate(s.baselineRate)}</span></div>
+                            <div>{rate(s.rate)} <span className="muted">vs {rate(s.cmpRate)}</span></div>
                             <div className="muted">
                               {change(s.change)} {s.flag && <FlagBadge flag={s.flag} />}
                             </div>
@@ -98,14 +101,14 @@ export default async function FunnelPage({
         </div>
       </Card>
 
-      <Card title="Product pages flagged in this window" sub="Add-to-cart rate per page and device; watched pages always listed" flush>
+      <Card title="Product pages that changed in this window" sub={`Add-to-cart rate per page and device vs ${cmp}; watched pages always listed`} flush>
         {pages.length ? (
           <div className="table-wrap">
             <table className="data">
               <thead>
                 <tr>
                   <th>Page</th><th>Device</th><th className="num">Sessions</th><th className="num">Add to cart</th>
-                  <th className="num">Usual</th><th className="num">Change</th><th className="num">Carts ±</th><th>Status</th>
+                  <th className="num">{Cmp}</th><th className="num">Change</th><th className="num">Carts ±</th><th>Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -113,9 +116,9 @@ export default async function FunnelPage({
                   <tr key={p.path + p.device}>
                     <td className="cell-path">{p.path}{p.isWatched && <span className="badge info" style={{ marginLeft: 6 }}>Watched</span>}</td>
                     <td>{p.device}</td>
-                    <td className="num">{int(p.views)} <span className="muted">/ {int(p.baselineViewsAvg)}</span></td>
+                    <td className="num">{int(p.views)} <span className="muted">/ {int(p.cmpViews)}</span></td>
                     <td className="num">{rate(p.rate)}</td>
-                    <td className="num">{rate(p.baselineRate)}</td>
+                    <td className="num">{rate(p.cmpRate)}</td>
                     <td className="num">{change(p.change)}</td>
                     <td className="num">{int(p.impact)}</td>
                     <td><FlagBadge flag={p.flag} /></td>

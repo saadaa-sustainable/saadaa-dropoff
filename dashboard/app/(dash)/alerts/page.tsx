@@ -18,7 +18,8 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
         <div>
           <h1 className="page-title">Alerts</h1>
           <div className="page-subtitle">
-            Every flag the Slack bot raised: a funnel step or product page whose rate moved past the threshold against the usual for that slot
+            Every flag the Slack bot posted. Slack compares with the average of the same slot yesterday and last week,
+            so these can differ from the dashboard's yesterday-only comparison.
           </div>
         </div>
       </div>
@@ -47,7 +48,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
               <thead>
                 <tr>
                   <th>Window</th><th>Type</th><th>What</th><th>Device</th>
-                  <th className="num">Rate</th><th className="num">Usual</th><th className="num">Change</th>
+                  <th className="num">Rate</th><th className="num">Usual (Slack)</th><th className="num">Change</th>
                   <th className="num">Sessions</th><th>Status</th>
                 </tr>
               </thead>
