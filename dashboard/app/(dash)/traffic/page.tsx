@@ -3,6 +3,7 @@ import { cmpLabel, getRun, getRuns, getTraffic, TRAFFIC_DIMENSIONS, type Traffic
 import { change, int, rate, ratio, relChange, windowLabel } from '@/lib/format';
 import { Card, Empty } from '@/components/ui';
 import RunPicker from '@/components/RunPicker';
+import NotSetBanner from '@/components/NotSetBanner';
 
 const LABELS: Record<TrafficDimension, string> = {
   source_medium: 'Source / medium',
@@ -26,7 +27,8 @@ export default async function TrafficPage({ searchParams }: { searchParams: Prom
   const dim: TrafficDimension = (TRAFFIC_DIMENSIONS as readonly string[]).includes(sp.dim ?? '') ? (sp.dim as TrafficDimension) : 'source_medium';
   const [run, recent] = await Promise.all([getRun(Number(sp.run) || undefined), getRuns(7)]);
   if (!run) return <Card title="Traffic"><Empty>No run found.</Empty></Card>;
-  const rows = (await getTraffic(run.id, dim)).slice(0, 100);
+  const allRows = await getTraffic(run.id, dim);
+  const rows = allRows.slice(0, 100);
   const cmp = cmpLabel(run);
 
   return (
@@ -40,6 +42,8 @@ export default async function TrafficPage({ searchParams }: { searchParams: Prom
         </div>
         <RunPicker action="/traffic" run={run} runs={recent} hidden={{ dim }} />
       </div>
+
+      {(dim === 'source_medium' || dim === 'campaign') && <NotSetBanner rows={allRows} />}
 
       <nav className="tabs" aria-label="Breakdown">
         {TRAFFIC_DIMENSIONS.map((d) => (

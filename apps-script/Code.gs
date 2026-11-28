@@ -700,13 +700,19 @@ function pick_(obj, regex) {
   return null;
 }
 
+/**
+ * Clarity counts its 10 calls over a rolling 24 hours, not per calendar day (a 13:32
+ * call on 28 Nov 2026 got 429 after ten calls since 19:43 the evening before), so
+ * keep the timestamps of recent calls and stay under the cap.
+ */
 function claimClarityCall_(cfg) {
   var props = PropertiesService.getScriptProperties();
-  var today = Utilities.formatDate(new Date(), 'UTC', 'yyyy-MM-dd');
-  var used = props.getProperty('STATE_CLARITY_DATE') === today
-    ? Number(props.getProperty('STATE_CLARITY_COUNT') || 0) : 0;
-  if (used >= cfg.CLARITY_MAX_CALLS_PER_DAY) return false;
-  props.setProperties({ STATE_CLARITY_DATE: today, STATE_CLARITY_COUNT: String(used + 1) });
+  var now = Date.now();
+  var recent = String(props.getProperty('STATE_CLARITY_CALLS') || '').split(',')
+    .map(Number).filter(function (t) { return t > 0 && t > now - 24 * HOUR_MS; });
+  if (recent.length >= cfg.CLARITY_MAX_CALLS_PER_DAY) return false;
+  recent.push(now);
+  props.setProperty('STATE_CLARITY_CALLS', recent.join(','));
   return true;
 }
 
@@ -738,7 +744,7 @@ function fetchClarity_(cfg, nowMs) {
   function out(status, note) { base.status = status; base.note = note; return base; }
 
   if (!cfg.CLARITY_API_TOKEN) return out('skipped', 'No CLARITY_API_TOKEN set.');
-  if (!claimClarityCall_(cfg)) return out('skipped', 'Daily Clarity call budget used up.');
+  if (!claimClarityCall_(cfg)) return out('skipped', 'Clarity call budget used up (' + cfg.CLARITY_MAX_CALLS_PER_DAY + ' calls in the last 24 hours).');
   var res = callClarity_(cfg, set.dims); // no retry on purpose: every call costs daily quota
   if (res.code === 429) return out('error', 'Clarity daily limit reached (429).');
   if (res.code === 401 || res.code === 403) {
@@ -1228,7 +1234,7 @@ function checkGa4Freshness() {
 function testClarity() {
   var cfg = getConfig_();
   if (!cfg.CLARITY_API_TOKEN) throw new Error('Set CLARITY_API_TOKEN first.');
-  if (!claimClarityCall_(cfg)) throw new Error('Daily Clarity call budget already used.');
+  if (!claimClarityCall_(cfg)) throw new Error('Clarity call budget used up: ' + cfg.CLARITY_MAX_CALLS_PER_DAY + ' calls in the last 24 hours.');
   var set = claritySetFor_(cfg, Date.now());
   console.log('Dimension set: ' + set.name + ' (' + set.dims.join(', ') + ')');
   var res = callClarity_(cfg, set.dims);

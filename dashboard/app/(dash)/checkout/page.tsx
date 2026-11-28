@@ -5,6 +5,7 @@ import { change, day, int, rate, ratio, relChange, time, windowLabel } from '@/l
 import { Card, Empty, FlagBadge } from '@/components/ui';
 import RunPicker from '@/components/RunPicker';
 import TrendChart from '@/components/TrendChart';
+import NotSetBanner from '@/components/NotSetBanner';
 
 const CHECKOUT_STEPS = [3, 4, 5, 6]; // Checkout started, Shipping, Payment, Purchase
 const DEVICE_ORDER = ['all devices', 'mobile', 'desktop', 'tablet'];
@@ -95,6 +96,8 @@ export default async function CheckoutPage({ searchParams }: { searchParams: Pro
           </table>
         </div>
       </Card>
+
+      <NotSetBanner rows={sources} />
 
       <div className="grid-2">
         <Card title="Checkout → purchase by traffic source" sub={`Sources with ${MIN_CHECKOUTS}+ checkouts in this window`} flush>
