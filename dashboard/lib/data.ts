@@ -165,10 +165,11 @@ export async function getRuns(days: number): Promise<Run[]> {
  * Scheduled runs are stitched end to start, but a manual testRun can overlap them.
  * For trends keep one run per stretch of time: scheduled beats test, newer beats older.
  */
-export function nonOverlapping(runs: Run[]): Run[] {
-  const better = (a: Run, b: Run) =>
+type Windowed = { windowStart: string; windowEnd: string; isTest: boolean; loggedAt: string };
+export function nonOverlapping<T extends Windowed>(runs: T[]): T[] {
+  const better = (a: T, b: T) =>
     a.isTest !== b.isTest ? !a.isTest : a.loggedAt > b.loggedAt;
-  const kept: Run[] = [];
+  const kept: T[] = [];
   for (const r of [...runs].sort((a, b) => a.windowStart.localeCompare(b.windowStart))) {
     const last = kept[kept.length - 1];
     if (last && new Date(r.windowStart) < new Date(last.windowEnd)) {
@@ -354,4 +355,131 @@ export async function getAlerts(days: number, limit = 300): Promise<Alert[]> {
     direction: r.direction as Alert['direction'],
     volume: num(r.volume),
   }));
+}
+
+/* ---------- Traffic, checkout, collections, watch list ---------- */
+
+export const TRAFFIC_DIMENSIONS = ['source_medium', 'campaign', 'landing_page', 'region'] as const;
+export type TrafficDimension = (typeof TRAFFIC_DIMENSIONS)[number];
+
+export type TrafficRow = {
+  value: string;
+  sessions: number;
+  addToCart: number;
+  checkout: number;
+  purchase: number;
+  /** Yesterday's same slot; null for runs stored before 28 Nov 2026. */
+  y: { sessions: number; addToCart: number; checkout: number; purchase: number } | null;
+};
+
+export async function getTraffic(runId: number, dimension: TrafficDimension): Promise<TrafficRow[]> {
+  await requireViewer();
+  const rows = check<Row[]>(
+    await db().from('traffic_stats').select('*').eq('run_id', runId).eq('dimension', dimension)
+      .order('sessions', { ascending: false }).limit(300),
+    'traffic',
+  );
+  return rows.map((r) => ({
+    value: String(r.value),
+    sessions: Number(r.sessions),
+    addToCart: Number(r.add_to_cart),
+    checkout: Number(r.checkout),
+    purchase: Number(r.purchase),
+    y: r.y_sessions === null || r.y_sessions === undefined ? null : {
+      sessions: Number(r.y_sessions),
+      addToCart: Number(r.y_add_to_cart ?? 0),
+      checkout: Number(r.y_checkout ?? 0),
+      purchase: Number(r.y_purchase ?? 0),
+    },
+  }));
+}
+
+export type CollectionRow = {
+  collection: string;
+  views: number;
+  productClicks: number;
+  yViews: number | null;
+  yProductClicks: number | null;
+  topProducts: { product: string; clicks: number }[];
+};
+
+export async function getCollections(runId: number): Promise<CollectionRow[]> {
+  await requireViewer();
+  const rows = check<Row[]>(
+    await db().from('collection_stats').select('*').eq('run_id', runId)
+      .order('views', { ascending: false }).limit(300),
+    'collections',
+  );
+  return rows.map((r) => ({
+    collection: String(r.collection),
+    views: Number(r.views),
+    productClicks: Number(r.product_clicks),
+    yViews: num(r.y_views),
+    yProductClicks: num(r.y_product_clicks),
+    topProducts: Array.isArray(r.top_products) ? (r.top_products as { product: string; clicks: number }[]) : [],
+  }));
+}
+
+/** Sessions per funnel step (all devices) for several runs: runId -> stepIndex -> sessions. */
+export async function getStepSessions(runIds: number[]): Promise<Map<number, Map<number, number>>> {
+  await requireViewer();
+  const out = new Map<number, Map<number, number>>();
+  if (!runIds.length) return out;
+  const rows = check<Row[]>(
+    await db().from('funnel_steps').select('run_id, step_index, sessions').in('run_id', runIds)
+      .eq('device', 'all devices'),
+    'step sessions',
+  );
+  for (const r of rows) {
+    const id = Number(r.run_id);
+    if (!out.has(id)) out.set(id, new Map());
+    out.get(id)!.set(Number(r.step_index), Number(r.sessions));
+  }
+  return out;
+}
+
+export type WatchItem = { id: number; path: string; note: string | null; changedOn: string | null; addedBy: string | null };
+
+export async function getWatchItems(): Promise<WatchItem[]> {
+  await requireViewer();
+  const rows = check<Row[]>(await db().from('watch_items').select('*').order('created_at', { ascending: false }), 'watch list');
+  return rows.map((r) => ({
+    id: Number(r.id),
+    path: String(r.path),
+    note: (r.note as string) ?? null,
+    changedOn: (r.changed_on as string) ?? null,
+    addedBy: (r.added_by as string) ?? null,
+  }));
+}
+
+export type WatchPoint = {
+  runId: number; windowStart: string; windowEnd: string; isTest: boolean; loggedAt: string;
+  views: number; addToCart: number;
+};
+
+/** Every stored window's sessions and add-to-carts on pages matching `path` (all devices). */
+export async function getWatchHistory(path: string, days: number): Promise<WatchPoint[]> {
+  await requireViewer();
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  // Escape LIKE wildcards so a path is matched literally.
+  const pattern = '%' + path.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+  const rows = check<Row[]>(
+    await db().from('page_stats')
+      .select('views, add_to_cart, runs!inner(id, window_start, window_end, is_test, logged_at)')
+      .ilike('path', pattern).gte('runs.window_start', since).limit(5000),
+    'watch history',
+  );
+  const byRun = new Map<number, WatchPoint>();
+  for (const r of rows) {
+    const run = r.runs as Row;
+    const id = Number(run.id);
+    const pt = byRun.get(id) ?? {
+      runId: id, windowStart: String(run.window_start), windowEnd: String(run.window_end),
+      isTest: Boolean(run.is_test), loggedAt: String(run.logged_at), views: 0, addToCart: 0,
+    };
+    pt.views += Number(r.views);
+    pt.addToCart += Number(r.add_to_cart);
+    byRun.set(id, pt);
+  }
+  return nonOverlapping([...byRun.values()]);
 }

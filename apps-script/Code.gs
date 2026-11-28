@@ -93,6 +93,8 @@ function run_(force) {
       return;
     }
 
+    loadWatchItems_(cfg).forEach(function (p) { if (cfg.WATCH.indexOf(p) === -1) cfg.WATCH.push(p); });
+
     var windows = [win, shiftWindow_(win, 24), shiftWindow_(win, 168)];
     var funnels = [];
     var pages = [];
@@ -128,7 +130,9 @@ function run_(force) {
     if (!force) props.setProperty('STATE_LAST_WINDOW_END', String(win.endMs));
 
     try {
-      storeRun_(cfg, win, force, funnelResult, pageResult, clarity, totals, totalsYesterday);
+      var extras = (cfg.SUPABASE_URL && cfg.SUPABASE_SECRET_KEY)
+        ? fetchDashboardExtras_(cfg, win, windows[1]) : { traffic: [], collections: [] };
+      storeRun_(cfg, win, force, funnelResult, pageResult, clarity, totals, totalsYesterday, extras);
     } catch (storeErr) {
       console.error('Supabase store failed (report was still sent): ' + storeErr);
     }
@@ -239,7 +243,7 @@ function hourList_(win, tz) {
 /* GA4                                                                        */
 /* ========================================================================== */
 
-function ga4Report_(cfg, win, dimensions, events, limit) {
+function ga4Report_(cfg, win, dimensions, events, limit, extraFilters) {
   var tz = cfg.GA4_TIMEZONE;
   var request = {
     dateRanges: [{
@@ -253,7 +257,7 @@ function ga4Report_(cfg, win, dimensions, events, limit) {
         expressions: [
           { filter: { fieldName: 'dateHour', inListFilter: { values: hourList_(win, tz) } } },
           { filter: { fieldName: 'eventName', inListFilter: { values: events } } }
-        ]
+        ].concat(extraFilters || [])
       }
     },
     orderBys: [{ metric: { metricName: 'sessions' }, desc: true }],
@@ -333,6 +337,154 @@ function fetchPages_(cfg, win) {
     else if (ev === cfg.EVENT_ADD_TO_CART) out[key].atc += n;
   });
   return out;
+}
+
+/* ========================================================================== */
+/* DASHBOARD BREAKDOWNS (stored in Supabase, not posted to Slack)             */
+/* ========================================================================== */
+
+var TRAFFIC_DIMENSIONS = {
+  source_medium: 'sessionSourceMedium',
+  campaign: 'sessionCampaignName',
+  landing_page: 'landingPage',
+  region: 'region'
+};
+var TRAFFIC_MAX_ROWS = 200;      // per dimension, busiest first
+var COLLECTION_TOP_PRODUCTS = 10;
+
+function strFilter_(field, matchType, value) {
+  return { filter: { fieldName: field, stringFilter: { matchType: matchType, value: value } } };
+}
+
+/** -> { value: { page_view, add_to_cart, begin_checkout, purchase } } in sessions */
+function fetchBreakdown_(cfg, win, dimension) {
+  var events = [cfg.EVENT_PAGE_VIEW, cfg.EVENT_ADD_TO_CART, cfg.EVENT_BEGIN_CHECKOUT, cfg.EVENT_PURCHASE];
+  var rows = ga4Report_(cfg, win, [dimension, 'eventName'], events, 5000);
+  var out = {};
+  rows.forEach(function (r) {
+    var v = r.dimensionValues[0].value || '(not set)';
+    var ev = r.dimensionValues[1].value;
+    if (!out[v]) out[v] = {};
+    out[v][ev] = (out[v][ev] || 0) + Number(r.metricValues[0].value || 0);
+  });
+  return out;
+}
+
+/** Turns today's and yesterday's breakdowns into stored rows, busiest first. */
+function trafficRows_(cfg, key, now, yest) {
+  var e = cfg;
+  var rows = Object.keys(now).map(function (v) {
+    var n = now[v];
+    var y = yest ? (yest[v] || {}) : null;
+    return {
+      dimension: key, value: String(v).slice(0, 300),
+      sessions: n[e.EVENT_PAGE_VIEW] || 0, add_to_cart: n[e.EVENT_ADD_TO_CART] || 0,
+      checkout: n[e.EVENT_BEGIN_CHECKOUT] || 0, purchase: n[e.EVENT_PURCHASE] || 0,
+      y_sessions: y ? (y[e.EVENT_PAGE_VIEW] || 0) : null,
+      y_add_to_cart: y ? (y[e.EVENT_ADD_TO_CART] || 0) : null,
+      y_checkout: y ? (y[e.EVENT_BEGIN_CHECKOUT] || 0) : null,
+      y_purchase: y ? (y[e.EVENT_PURCHASE] || 0) : null
+    };
+  }).filter(function (r) { return r.sessions > 0; });
+  rows.sort(function (a, b) { return b.sessions - a.sessions; });
+  return rows.slice(0, TRAFFIC_MAX_ROWS);
+}
+
+/** '/collections/cotton-trousers/size-m?page=2' or a full referrer URL -> '/collections/cotton-trousers' */
+function collectionOf_(s) {
+  var m = String(s || '').replace(/^https?:\/\/[^\/]+/i, '').match(/^\/collections\/[^\/?#]+/i);
+  return m ? m[0].toLowerCase() : null;
+}
+function productOf_(s) {
+  var m = String(s || '').match(/\/products\/[^\/?#]+/i);
+  return m ? m[0].toLowerCase() : null;
+}
+
+/** -> { collection: { views, clicks, products: { '/products/x': sessions } } } */
+function fetchCollections_(cfg, win) {
+  var pv = [cfg.EVENT_PAGE_VIEW];
+  var out = {};
+  function get(c) { return out[c] || (out[c] = { views: 0, clicks: 0, products: {} }); }
+
+  // Sessions that viewed each collection (not product pages nested under it).
+  ga4Report_(cfg, win, ['pagePath'], pv, 5000, [strFilter_('pagePath', 'BEGINS_WITH', '/collections/')])
+    .forEach(function (r) {
+      var path = r.dimensionValues[0].value;
+      var c = collectionOf_(path);
+      if (c && path.indexOf('/products/') === -1) get(c).views += Number(r.metricValues[0].value || 0);
+    });
+
+  var fromCollection = [strFilter_('pagePath', 'CONTAINS', '/products/'),
+    strFilter_('pageReferrer', 'CONTAINS', '/collections/')];
+  // Sessions that went from each collection to any product page.
+  ga4Report_(cfg, win, ['pageReferrer'], pv, 5000, fromCollection).forEach(function (r) {
+    var c = collectionOf_(r.dimensionValues[0].value);
+    if (c) get(c).clicks += Number(r.metricValues[0].value || 0);
+  });
+  // Which products those sessions opened.
+  ga4Report_(cfg, win, ['pageReferrer', 'pagePath'], pv, 10000, fromCollection).forEach(function (r) {
+    var c = collectionOf_(r.dimensionValues[0].value);
+    var p = productOf_(r.dimensionValues[1].value);
+    if (!c || !p) return;
+    var prods = get(c).products;
+    prods[p] = (prods[p] || 0) + Number(r.metricValues[0].value || 0);
+  });
+  return out;
+}
+
+function collectionRows_(now, yest) {
+  return Object.keys(now).map(function (c) {
+    var n = now[c];
+    var y = yest ? (yest[c] || { views: 0, clicks: 0 }) : null;
+    var top = Object.keys(n.products).map(function (p) { return { product: p, clicks: n.products[p] }; })
+      .sort(function (a, b) { return b.clicks - a.clicks; }).slice(0, COLLECTION_TOP_PRODUCTS);
+    return {
+      collection: c, views: n.views, product_clicks: n.clicks,
+      y_views: y ? y.views : null, y_product_clicks: y ? y.clicks : null, top_products: top
+    };
+  }).filter(function (r) { return r.views > 0; })
+    .sort(function (a, b) { return b.views - a.views; }).slice(0, 300);
+}
+
+/** Today's and yesterday's breakdowns for the dashboard. Never breaks the Slack report. */
+function fetchDashboardExtras_(cfg, win, yWin) {
+  var out = { traffic: [], collections: [] };
+  try {
+    for (var key in TRAFFIC_DIMENSIONS) {
+      var now = fetchBreakdown_(cfg, win, TRAFFIC_DIMENSIONS[key]);
+      var yest = fetchBreakdown_(cfg, yWin, TRAFFIC_DIMENSIONS[key]);
+      out.traffic = out.traffic.concat(trafficRows_(cfg, key, now, Object.keys(yest).length ? yest : null));
+    }
+  } catch (e) {
+    console.error('Traffic breakdown failed (report continues): ' + e);
+  }
+  try {
+    var cNow = fetchCollections_(cfg, win);
+    var cYest = fetchCollections_(cfg, yWin);
+    out.collections = collectionRows_(cNow, Object.keys(cYest).length ? cYest : null);
+  } catch (e2) {
+    console.error('Collection breakdown failed (report continues): ' + e2);
+  }
+  return out;
+}
+
+/** Watch list kept on the dashboard; merged with the WATCH_PATHS property. */
+function loadWatchItems_(cfg) {
+  if (!cfg.SUPABASE_URL || !cfg.SUPABASE_SECRET_KEY) return [];
+  try {
+    var res = UrlFetchApp.fetch(cfg.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/watch_items?select=path', {
+      headers: { apikey: cfg.SUPABASE_SECRET_KEY }, muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) {
+      console.error('Could not read the dashboard watch list (HTTP ' + res.getResponseCode() + ').');
+      return [];
+    }
+    return JSON.parse(res.getContentText()).map(function (r) { return String(r.path); })
+      .filter(function (p) { return p; });
+  } catch (e) {
+    console.error('Could not read the dashboard watch list: ' + e);
+    return [];
+  }
 }
 
 /* ========================================================================== */
@@ -905,7 +1057,7 @@ function round_(n, digits) {
 }
 
 /** Writes one run to Supabase in a single atomic call (public.ingest_run). */
-function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday) {
+function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday, extras) {
   if (!cfg.SUPABASE_URL || !cfg.SUPABASE_SECRET_KEY) return;
 
   var stages = stageList_(cfg);
@@ -960,6 +1112,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday) {
     },
     funnel: funnel,
     pages: pages,
+    traffic: extras ? extras.traffic : [],
+    collections: extras ? extras.collections : [],
     clarity: clarity.rows.filter(function (r) {
       return r.sessions >= cfg.CLARITY_STORE_MIN_SESSIONS;
     }).slice(0, cfg.MAX_STORED_CLARITY).map(function (r) {
@@ -988,7 +1142,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday) {
   if (code !== 200) {
     throw new Error('Supabase rejected the run (HTTP ' + code + '): ' + res.getContentText().slice(0, 300));
   }
-  console.log('Stored run ' + res.getContentText() + ' in Supabase (' + pages.length + ' pages).');
+  console.log('Stored run ' + res.getContentText() + ' in Supabase (' + pages.length + ' pages, ' +
+    payload.traffic.length + ' traffic rows, ' + payload.collections.length + ' collections).');
 }
 
 /* ========================================================================== */

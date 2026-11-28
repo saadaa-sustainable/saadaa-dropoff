@@ -12,6 +12,14 @@ export const inr = (n: number | null | undefined) => (n === null || n === undefi
 export const rate = (r: number | null | undefined, digits = 1) =>
   r === null || r === undefined ? '–' : (r * 100).toFixed(digits) + '%';
 
+/** a ÷ b, or null when b is missing or zero. */
+export const ratio = (a: number | null | undefined, b: number | null | undefined) =>
+  a === null || a === undefined || !b ? null : a / b;
+
+/** Relative change between two rates, or null when either is missing. */
+export const relChange = (now: number | null, before: number | null) =>
+  now === null || before === null || before === 0 ? null : (now - before) / before;
+
 /** Clarity percentages are already 0-100. */
 export const pct = (p: number | null | undefined, digits = 1) =>
   p === null || p === undefined ? '–' : p.toFixed(digits) + '%';
