@@ -4,11 +4,14 @@ import { change, int, rate, ratio, relChange, windowLabel } from '@/lib/format';
 import { Card, Empty } from '@/components/ui';
 import RunPicker from '@/components/RunPicker';
 import NotSetBanner from '@/components/NotSetBanner';
+import CampaignBanner from '@/components/CampaignBanner';
 
 const LABELS: Record<TrafficDimension, string> = {
   source_medium: 'Source / medium',
   campaign: 'Campaign',
+  landing_template: 'Landing page type',
   landing_page: 'Landing page',
+  visitor_type: 'New vs returning',
   region: 'State',
 };
 
@@ -42,6 +45,8 @@ export default async function TrafficPage({ searchParams }: { searchParams: Prom
         </div>
         <RunPicker action="/traffic" run={run} runs={recent} hidden={{ dim }} />
       </div>
+
+      <CampaignBanner run={run} />
 
       {(dim === 'source_medium' || dim === 'campaign') && <NotSetBanner rows={allRows} />}
 
@@ -87,7 +92,10 @@ export default async function TrafficPage({ searchParams }: { searchParams: Prom
             </table>
           </div>
         ) : (
-          <Empty>No traffic breakdown stored for this window. Runs collect it from 28 Nov 2026 onwards.</Empty>
+          <Empty>
+            No {LABELS[dim].toLowerCase()} breakdown stored for this window.
+            {dim === 'landing_template' || dim === 'visitor_type' ? ' The bot collects it from 30 Nov 2026 onwards.' : ' Runs collect it from 28 Nov 2026 onwards.'}
+          </Empty>
         )}
       </Card>
       <p className="muted" style={{ margin: 0 }}>

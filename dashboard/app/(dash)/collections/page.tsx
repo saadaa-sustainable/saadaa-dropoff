@@ -2,6 +2,7 @@ import { cmpLabel, getCollections, getPageStats, getRun, getRuns } from '@/lib/d
 import { change, int, rate, ratio, relChange, windowLabel } from '@/lib/format';
 import { Card, Empty, FlagBadge } from '@/components/ui';
 import RunPicker from '@/components/RunPicker';
+import CampaignBanner from '@/components/CampaignBanner';
 
 export default async function CollectionsPage({ searchParams }: { searchParams: Promise<{ run?: string }> }) {
   const sp = await searchParams;
@@ -22,6 +23,8 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
         </div>
         <RunPicker action="/collections" run={run} runs={recent} />
       </div>
+
+      <CampaignBanner run={run} />
 
       <Card
         title="Collections"

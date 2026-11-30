@@ -359,7 +359,7 @@ export async function getAlerts(days: number, limit = 300): Promise<Alert[]> {
 
 /* ---------- Traffic, checkout, collections, watch list ---------- */
 
-export const TRAFFIC_DIMENSIONS = ['source_medium', 'campaign', 'landing_page', 'region'] as const;
+export const TRAFFIC_DIMENSIONS = ['source_medium', 'campaign', 'landing_template', 'landing_page', 'visitor_type', 'region'] as const;
 export type TrafficDimension = (typeof TRAFFIC_DIMENSIONS)[number];
 
 export type TrafficRow = {
@@ -436,6 +436,48 @@ export async function getStepSessions(runIds: number[]): Promise<Map<number, Map
     out.get(id)!.set(Number(r.step_index), Number(r.sessions));
   }
   return out;
+}
+
+/* ---------- Campaign calendar ---------- */
+
+export type Campaign = { id: number; name: string; startsAt: string; endsAt: string; note: string | null; addedBy: string | null };
+
+export async function getCampaigns(): Promise<Campaign[]> {
+  await requireViewer();
+  const rows = check<Row[]>(await db().from('campaigns').select('*').order('starts_at', { ascending: false }).limit(200), 'campaigns');
+  return rows.map((r) => ({
+    id: Number(r.id),
+    name: String(r.name),
+    startsAt: String(r.starts_at),
+    endsAt: String(r.ends_at),
+    note: (r.note as string) ?? null,
+    addedBy: (r.added_by as string) ?? null,
+  }));
+}
+
+/** Campaigns that overlap [start, end), shifted back by `hoursBack`. */
+export function campaignsIn(campaigns: Campaign[], start: string, end: string, hoursBack = 0): Campaign[] {
+  const s = new Date(start).getTime() - hoursBack * 3600000;
+  const e = new Date(end).getTime() - hoursBack * 3600000;
+  return campaigns.filter((c) => new Date(c.startsAt).getTime() < e && new Date(c.endsAt).getTime() > s);
+}
+
+/** Name of the campaign running during a window, for trend points. */
+export const campaignAt = (campaigns: Campaign[], start: string, end: string) =>
+  campaignsIn(campaigns, start, end)[0]?.name ?? null;
+
+/**
+ * Whether this window and the window(s) it is compared with fall in different campaigns.
+ * Yesterday's slot for the dashboard; the "usual" comparison also uses last week's slot.
+ */
+export function campaignShift(run: Run, campaigns: Campaign[]) {
+  const ids = (cs: Campaign[]) => cs.map((c) => c.id).sort().join(',');
+  const now = campaignsIn(campaigns, run.windowStart, run.windowEnd);
+  const backs = run.comparison === 'yesterday' ? [24] : [24, 168];
+  const before = backs.map((h) => campaignsIn(campaigns, run.windowStart, run.windowEnd, h));
+  const differs = before.some((b) => ids(b) !== ids(now));
+  const beforeAll = [...new Map(before.flat().map((c) => [c.id, c])).values()];
+  return differs ? { now, before: beforeAll } : null;
 }
 
 export type WatchItem = { id: number; path: string; note: string | null; changedOn: string | null; addedBy: string | null };

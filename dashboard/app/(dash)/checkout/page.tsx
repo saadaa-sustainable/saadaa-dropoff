@@ -1,11 +1,12 @@
 import {
-  cmpLabel, getFunnel, getRun, getRuns, getStepSessions, getTraffic, nonOverlapping, type FunnelStep,
+  campaignAt, cmpLabel, getCampaigns, getFunnel, getRun, getRuns, getStepSessions, getTraffic, nonOverlapping, type FunnelStep,
 } from '@/lib/data';
 import { change, day, int, rate, ratio, relChange, time, windowLabel } from '@/lib/format';
 import { Card, Empty, FlagBadge } from '@/components/ui';
 import RunPicker from '@/components/RunPicker';
 import TrendChart from '@/components/TrendChart';
 import NotSetBanner from '@/components/NotSetBanner';
+import CampaignBanner from '@/components/CampaignBanner';
 
 const CHECKOUT_STEPS = [3, 4, 5, 6]; // Checkout started, Shipping, Payment, Purchase
 const DEVICE_ORDER = ['all devices', 'mobile', 'desktop', 'tablet'];
@@ -18,8 +19,8 @@ export default async function CheckoutPage({ searchParams }: { searchParams: Pro
   if (!run) return <Card title="Checkout"><Empty>No run found.</Empty></Card>;
   const cmp = cmpLabel(run);
   const runs = nonOverlapping(recent);
-  const [steps, sources, trend] = await Promise.all([
-    getFunnel(run), getTraffic(run.id, 'source_medium'), getStepSessions(runs.map((r) => r.id)),
+  const [steps, sources, trend, campaigns] = await Promise.all([
+    getFunnel(run), getTraffic(run.id, 'source_medium'), getStepSessions(runs.map((r) => r.id)), getCampaigns(),
   ]);
 
   const devices = [...new Set(steps.map((s) => s.device))].sort((a, b) => rank(a) - rank(b));
@@ -39,6 +40,7 @@ export default async function CheckoutPage({ searchParams }: { searchParams: Pro
       window: windowLabel(r.windowStart, r.windowEnd),
       value: m ? ratio(m.get(6) ?? null, m.get(3) ?? null) : null,
       isTest: r.isTest,
+      campaign: campaignAt(campaigns, r.windowStart, r.windowEnd),
     };
   });
 
@@ -53,6 +55,8 @@ export default async function CheckoutPage({ searchParams }: { searchParams: Pro
         </div>
         <RunPicker action="/checkout" run={run} runs={recent} />
       </div>
+
+      <CampaignBanner run={run} />
 
       <Card title="Checkout steps by device" sub={`Sessions at each step and the share that continued from the step before, vs ${cmp}`} flush>
         <div className="table-wrap">

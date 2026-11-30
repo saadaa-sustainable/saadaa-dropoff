@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { getAlerts } from '@/lib/data';
+import { campaignsIn, getAlerts, getCampaigns } from '@/lib/data';
 import { change, int, rate, windowLabel } from '@/lib/format';
 import { Card, Empty, FlagBadge } from '@/components/ui';
 
@@ -9,7 +9,12 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const days = RANGES.includes(Number(sp.days)) ? Number(sp.days) : 7;
   const kind = sp.kind === 'funnel' || sp.kind === 'page' ? sp.kind : 'all';
-  const alerts = (await getAlerts(days, 1000)).filter((a) => kind === 'all' || a.kind === kind);
+  const [allAlerts, campaigns] = await Promise.all([getAlerts(days, 1000), getCampaigns()]);
+  const alerts = allAlerts.filter((a) => kind === 'all' || a.kind === kind);
+  // Slack's usual = yesterday's and last week's slot; a sale in one of the three windows
+  // but not the others moves the numbers on its own.
+  const ids = (s: string, e: string, h: number) => campaignsIn(campaigns, s, e, h).map((c) => c.id).sort().join(',');
+  const saleShift = (s: string, e: string) => new Set([0, 24, 168].map((h) => ids(s, e, h))).size > 1;
   const q = (o: Record<string, string>) => '/alerts?' + new URLSearchParams({ days: String(days), kind, ...o });
 
   return (
@@ -65,7 +70,10 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
                     <td className="num">{rate(a.baselineRate)}</td>
                     <td className="num">{change(a.change)}</td>
                     <td className="num">{int(a.volume)}</td>
-                    <td><FlagBadge flag={a.direction} /></td>
+                    <td>
+                      <FlagBadge flag={a.direction} />
+                      {saleShift(a.windowStart, a.windowEnd) && <div className="muted">Sale period differs</div>}
+                    </td>
                   </tr>
                 ))}
               </tbody>

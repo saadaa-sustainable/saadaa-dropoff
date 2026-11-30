@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { getWatchHistory, getWatchItems, type WatchPoint } from '@/lib/data';
+import { campaignAt, getCampaigns, getWatchHistory, getWatchItems, type WatchPoint } from '@/lib/data';
 import { change, day, int, rate, ratio, relChange, time, windowLabel } from '@/lib/format';
 import { Card, Empty } from '@/components/ui';
 import TrendChart from '@/components/TrendChart';
@@ -24,7 +24,7 @@ function split(points: WatchPoint[], changedOn: string | null) {
 
 export default async function WatchPage({ searchParams }: { searchParams: Promise<{ path?: string; error?: string }> }) {
   const sp = await searchParams;
-  const items = await getWatchItems();
+  const [items, campaigns] = await Promise.all([getWatchItems(), getCampaigns()]);
   const histories = await Promise.all(items.map((i) => getWatchHistory(i.path, DAYS)));
   const selected = items.find((i) => i.path === sp.path) ?? items[0];
   const selectedHistory = selected ? histories[items.indexOf(selected)] : [];
@@ -112,6 +112,7 @@ export default async function WatchPage({ searchParams }: { searchParams: Promis
                 window: windowLabel(p.windowStart, p.windowEnd),
                 value: ratio(p.addToCart, p.views),
                 isTest: p.isTest,
+                campaign: campaignAt(campaigns, p.windowStart, p.windowEnd),
               }))}
               format="rate"
               name="Add-to-cart rate"

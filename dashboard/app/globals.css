@@ -34,6 +34,7 @@
   --series-1: #2a78d6;
   --series-1-soft: #86b6ef;
   --grid: #e1e0d9;
+  --campaign-bg: #f3f1ea;
   --axis: #898781;
   --status-good: #0ca30c;
   --status-critical: #d03b3b;
@@ -72,6 +73,7 @@
     --series-1: #3987e5;
     --series-1-soft: #184f95;
     --grid: #2c2c2a;
+    --campaign-bg: #23221e;
     --axis: #898781;
   }
 }
@@ -108,6 +110,7 @@
   --series-1: #3987e5;
   --series-1-soft: #184f95;
   --grid: #2c2c2a;
+  --campaign-bg: #23221e;
   --axis: #898781;
 }
 

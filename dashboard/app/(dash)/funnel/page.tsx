@@ -3,6 +3,7 @@ import { cmpLabel, getFunnel, getPageStats, getRun, getRuns, type FunnelStep } f
 import { change, int, rate, windowLabel } from '@/lib/format';
 import { Card, DataStateBadge, Empty, FlagBadge } from '@/components/ui';
 import FunnelBars from '@/components/FunnelBars';
+import CampaignBanner from '@/components/CampaignBanner';
 
 const DEVICE_ORDER = ['all devices', 'mobile', 'desktop', 'tablet'];
 const rank = (d: string) => (DEVICE_ORDER.includes(d) ? DEVICE_ORDER.indexOf(d) : DEVICE_ORDER.length);
@@ -52,6 +53,8 @@ export default async function FunnelPage({
           <DataStateBadge state={run.dataState} />
         </form>
       </div>
+
+      <CampaignBanner run={run} />
 
       <nav className="tabs" aria-label="Device">
         {devices.map((d) => (

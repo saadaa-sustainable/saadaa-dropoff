@@ -1,18 +1,21 @@
 import Link from 'next/link';
 import {
-  cmpLabel, getFunnel, getPageStats, getRun, getRuns, getStepTrend, nonOverlapping, type Run,
+  campaignAt, cmpLabel, getCampaigns, getFunnel, getPageStats, getRun, getRuns, getStepTrend, nonOverlapping, type Run,
 } from '@/lib/data';
 import { change, day, int, rate, time, windowLabel } from '@/lib/format';
 import { Card, DataStateBadge, Empty, FlagBadge, StatTile } from '@/components/ui';
 import FunnelBars from '@/components/FunnelBars';
 import TrendChart, { type TrendPoint } from '@/components/TrendChart';
+import CampaignBanner from '@/components/CampaignBanner';
 
 export default async function OverviewPage() {
   const run = await getRun();
   if (!run) {
     return <Card title="No data yet"><Empty>The bot has not stored a run yet. Run testRun in Apps Script.</Empty></Card>;
   }
-  const [funnel, allRuns, pages] = await Promise.all([getFunnel(run), getRuns(7), getPageStats(run, true)]);
+  const [funnel, allRuns, pages, campaigns] = await Promise.all([
+    getFunnel(run), getRuns(7), getPageStats(run, true), getCampaigns(),
+  ]);
   const runs = nonOverlapping(allRuns);
   const atcTrend = await getStepTrend(runs.map((r) => r.id), 2);
 
@@ -43,6 +46,7 @@ export default async function OverviewPage() {
     window: windowLabel(r.windowStart, r.windowEnd),
     value: value(r),
     isTest: r.isTest,
+    campaign: campaignAt(campaigns, r.windowStart, r.windowEnd),
   });
   const flagged = pages.filter((p) => p.flag).slice(0, 6);
 
@@ -59,6 +63,8 @@ export default async function OverviewPage() {
         </div>
         <DataStateBadge state={run.dataState} />
       </div>
+
+      <CampaignBanner run={run} />
 
       {cmp === 'usual' && (
         <div className="banner info">

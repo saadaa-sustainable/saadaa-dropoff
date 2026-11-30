@@ -29,6 +29,7 @@
  *     checkGa4Freshness()    shows how far behind GA4 is -> set LAG_HOURS
  *     testClarity()          OPTIONAL, uses 1 of the 10 daily Clarity calls
  *     testRun()              posts a real report now
+ *     listEvents()           OPTIONAL, lists GA4 event names (finds GoKwik steps)
  *     installTrigger()       schedules runDropoffReport every 3 hours
  */
 
@@ -94,6 +95,7 @@ function run_(force) {
     }
 
     loadWatchItems_(cfg).forEach(function (p) { if (cfg.WATCH.indexOf(p) === -1) cfg.WATCH.push(p); });
+    cfg.CAMPAIGNS = loadCampaigns_(cfg);
 
     var windows = [win, shiftWindow_(win, 24), shiftWindow_(win, 168)];
     var funnels = [];
@@ -347,7 +349,8 @@ var TRAFFIC_DIMENSIONS = {
   source_medium: 'sessionSourceMedium',
   campaign: 'sessionCampaignName',
   landing_page: 'landingPage',
-  region: 'region'
+  region: 'region',
+  visitor_type: 'newVsReturning'
 };
 var TRAFFIC_MAX_ROWS = 200;      // per dimension, busiest first
 var COLLECTION_TOP_PRODUCTS = 10;
@@ -446,6 +449,33 @@ function collectionRows_(now, yest) {
     .sort(function (a, b) { return b.views - a.views; }).slice(0, 300);
 }
 
+/** '/collections/kurtas?x' -> 'Collection'. Groups landing pages so templates can be compared. */
+function landingTemplate_(path) {
+  var p = String(path || '').split('?')[0].toLowerCase();
+  if (p === '(not set)') return '(not set)';
+  if (p === '' || p === '/') return 'Home';
+  if (p.indexOf('/products/') !== -1) return 'Product page';
+  if (/^\/collections(\/|$)/.test(p)) return 'Collection';
+  if (/^\/pages\//.test(p)) return 'Campaign or content page';
+  if (/^\/search/.test(p)) return 'Search';
+  if (/^\/cart/.test(p)) return 'Cart';
+  if (/^\/blogs\//.test(p)) return 'Blog';
+  if (/^\/(account|apps)\//.test(p)) return 'Account or app page';
+  return 'Other';
+}
+
+/** Sums a landing page breakdown into landing templates. */
+function byTemplate_(breakdown) {
+  var out = {};
+  Object.keys(breakdown).forEach(function (path) {
+    var tpl = landingTemplate_(path);
+    var t = out[tpl] || (out[tpl] = {});
+    var ev = breakdown[path];
+    for (var e in ev) t[e] = (t[e] || 0) + ev[e];
+  });
+  return out;
+}
+
 /** Today's and yesterday's breakdowns for the dashboard. Never breaks the Slack report. */
 function fetchDashboardExtras_(cfg, win, yWin) {
   var out = { traffic: [], collections: [] };
@@ -454,6 +484,11 @@ function fetchDashboardExtras_(cfg, win, yWin) {
       var now = fetchBreakdown_(cfg, win, TRAFFIC_DIMENSIONS[key]);
       var yest = fetchBreakdown_(cfg, yWin, TRAFFIC_DIMENSIONS[key]);
       out.traffic = out.traffic.concat(trafficRows_(cfg, key, now, Object.keys(yest).length ? yest : null));
+      if (key === 'landing_page') {
+        // From the full breakdown, before trafficRows_ keeps only the busiest pages.
+        out.traffic = out.traffic.concat(trafficRows_(cfg, 'landing_template', byTemplate_(now),
+          Object.keys(yest).length ? byTemplate_(yest) : null));
+      }
     }
   } catch (e) {
     console.error('Traffic breakdown failed (report continues): ' + e);
@@ -485,6 +520,52 @@ function loadWatchItems_(cfg) {
     console.error('Could not read the dashboard watch list: ' + e);
     return [];
   }
+}
+
+/** Sale periods kept on the dashboard -> [{ name, startMs, endMs }]. */
+function loadCampaigns_(cfg) {
+  if (!cfg.SUPABASE_URL || !cfg.SUPABASE_SECRET_KEY) return [];
+  try {
+    var res = UrlFetchApp.fetch(cfg.SUPABASE_URL.replace(/\/+$/, '') +
+      '/rest/v1/campaigns?select=name,starts_at,ends_at&order=starts_at.desc&limit=200', {
+      headers: { apikey: cfg.SUPABASE_SECRET_KEY }, muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) {
+      console.error('Could not read the dashboard campaigns (HTTP ' + res.getResponseCode() + ').');
+      return [];
+    }
+    return JSON.parse(res.getContentText()).map(function (c) {
+      return { name: String(c.name), startMs: new Date(c.starts_at).getTime(), endMs: new Date(c.ends_at).getTime() };
+    }).filter(function (c) { return isFinite(c.startMs) && isFinite(c.endMs); });
+  } catch (e) {
+    console.error('Could not read the dashboard campaigns: ' + e);
+    return [];
+  }
+}
+
+/** Names of campaigns overlapping a window, joined, or '' when none. */
+function campaignsIn_(campaigns, win) {
+  return campaigns.filter(function (c) { return c.startMs < win.endMs && c.endMs > win.startMs; })
+    .map(function (c) { return c.name; }).sort().join(', ');
+}
+
+/**
+ * Slack note when this window and its baseline slots (yesterday, last week) fall in
+ * different sale periods, so a sale-driven swing is not read as a site problem.
+ */
+function campaignNote_(cfg, win) {
+  var campaigns = cfg.CAMPAIGNS || [];
+  if (!campaigns.length) return '';
+  var now = campaignsIn_(campaigns, win);
+  var y = campaignsIn_(campaigns, shiftWindow_(win, 24));
+  var w = campaignsIn_(campaigns, shiftWindow_(win, 168));
+  if (now === y && now === w) return '';
+  var parts = [];
+  parts.push(now ? 'this window is during *' + now + '*' : 'this window is outside any sale');
+  if (y !== now) parts.push(y ? 'yesterday\'s slot was during *' + y + '*' : 'yesterday\'s slot was not in a sale');
+  if (w !== now) parts.push(w ? 'last week\'s slot was during *' + w + '*' : 'last week\'s slot was not in a sale');
+  return ':calendar: Sale period changed: ' + parts.join('; ') +
+    '. Changes against the usual partly come from the sale itself.';
 }
 
 /* ========================================================================== */
@@ -943,6 +1024,8 @@ function buildMessage_(cfg, win, fr, pr, clarity) {
     } else {
       L.push('_Compared with the same time slot yesterday and 7 days ago. Changes are relative._');
     }
+    var saleNote = campaignNote_(cfg, win);
+    if (saleNote) L.push(saleNote);
     if (fr.incomplete) {
       L.push(':warning: Only ' + num_(fr.curTotal) + ' sessions against a usual ' + num_(fr.baseAvgTotal) +
         '. GA4 has probably not finished processing this window, so nothing is flagged. ' +
@@ -1228,6 +1311,30 @@ function checkGa4Freshness() {
     console.log('WARNING: GA4 property time zone is ' + res.metadata.timeZone +
       ' but GA4_TIMEZONE is ' + tz + '. Set GA4_TIMEZONE to match.');
   }
+}
+
+/**
+ * Lists every GA4 event name of the last 7 days with its session count, so checkout
+ * steps sent by GoKwik (mobile number entered, OTP verified, address added) can be
+ * found and added to the funnel. Does not use Clarity or post to Slack.
+ */
+function listEvents() {
+  var cfg = getConfig_();
+  var rows = ga4Run_(cfg, {
+    dateRanges: [{ startDate: '7daysAgo', endDate: 'yesterday' }],
+    dimensions: [{ name: 'eventName' }],
+    metrics: [{ name: 'sessions' }, { name: 'eventCount' }],
+    orderBys: [{ metric: { metricName: 'sessions' }, desc: true }],
+    limit: 500
+  });
+  var checkoutLike = /otp|login|verif|phone|mobile|gokwik|gk_|kwik|checkout|address|shipping|payment|cod|upi/i;
+  console.log(rows.length + ' event names in the last 7 days (sessions, event count):');
+  rows.forEach(function (r) {
+    var name = r.dimensionValues[0].value;
+    console.log((checkoutLike.test(name) ? '>> ' : '   ') + name + ': ' +
+      r.metricValues[0].value + ' sessions, ' + r.metricValues[1].value + ' events');
+  });
+  console.log('Lines marked >> look checkout-related. Paste the whole list to Claude.');
 }
 
 /** Uses ONE of the 10 daily Clarity calls. Prints the response shape. */

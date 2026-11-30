@@ -20,6 +20,7 @@ const SECTIONS = [
       { href: '/frustration', label: 'Frustration' },
       { href: '/alerts', label: 'Alerts' },
       { href: '/watch', label: 'Watch list' },
+      { href: '/campaigns', label: 'Campaigns' },
     ],
   },
 ];

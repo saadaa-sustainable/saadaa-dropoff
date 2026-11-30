@@ -1,11 +1,14 @@
 {%- comment -%}
   SAADAA drop-off tracker
-  Sends three GA4 events so the drop-off dashboard can name the failing component:
-    js_error    a JavaScript error: message, script it came from, element clicked just before
-    rage_click  3+ quick clicks on the same element
-    dead_click  a click on a button, link or image after which nothing on the page changed
-  Every event carries: element, page_type, in_app (facebook / instagram / none).
-  Limits: each distinct error or element is sent once per page view, at most 8 events per page.
+  Sends GA4 events so the drop-off dashboard can name the failing component:
+    js_error            a JavaScript error: message, script it came from, element clicked just before
+    rage_click          3+ quick clicks on the same element
+    dead_click          a click on a button, link or image after which nothing on the page changed
+    cart_update_failed  a quantity typed into the cart that the cart did not apply
+    cart_units          the cart reached 2 or 3 units (Buy 2 Get 1 progress), once per session each
+  Every event carries: page_type, in_app (facebook / instagram / none); the first four carry element.
+  Limits: each distinct error or element is sent once per page view, at most 8 events per page
+  (cart_units is outside that cap).
 
   Install: add this file as snippets/dropoff-tracker.liquid, then in layout/theme.liquid
   just before </body> add:   {% render 'dropoff-tracker' %}
@@ -167,6 +170,96 @@
               document.activeElement.matches('input,select,textarea')) return;
           send('dead_click', { element: describe(el) }, describe(el));
         }, 1000);
+      } catch (x) { /* never break the store */ }
+    }, true);
+
+    // ---- Cart: Buy 2 Get 1 milestones and quantities that did not save ----
+    // The cart is read from Shopify's /cart.js after every cart change the theme makes
+    // (fetch or XHR to /cart/add, change, update, clear) and once on page load.
+    var ROOT = (window.Shopify && Shopify.routes && Shopify.routes.root) || '/';
+    var CART_WRITE = /\/cart\/(add|change|update|clear)(\.js)?(\?|$)/;
+    var MILESTONES = [2, 3];
+    var origFetch = window.fetch;
+    var cart = { count: null, reached: {} };
+    try { cart.reached = JSON.parse(sessionStorage.getItem('saadaa_cart_units') || '{}') || {}; } catch (x) { /* private mode */ }
+
+    // cart_units fires once per session per milestone, outside the per-page cap.
+    function milestones() {
+      MILESTONES.forEach(function (m) {
+        if (cart.count < m || cart.reached[m]) return;
+        cart.reached[m] = true;
+        try { sessionStorage.setItem('saadaa_cart_units', JSON.stringify(cart.reached)); } catch (x) { /* private mode */ }
+        window.gtag('event', 'cart_units', { cart_units: m, page_type: PAGE_TYPE || 'other', in_app: IN_APP, send_to: GA4_ID });
+      });
+    }
+    function readCart(done) {
+      if (!origFetch) { if (done) done(null); return; }
+      origFetch.call(window, ROOT + 'cart.js', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (c) {
+          if (c && typeof c.item_count === 'number') { cart.count = c.item_count; milestones(); }
+          if (done) done(c && typeof c.item_count === 'number' ? c.item_count : null);
+        })
+        .catch(function () { if (done) done(null); });
+    }
+    // A click that sent a cart request did something, even if the drawer has not updated yet.
+    function cartWriteStarted() { pending.forEach(function (w) { w.hit = true; }); }
+    var refreshTimer = null;
+    function cartChanged() {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(function () { readCart(); }, 400);
+    }
+    if (origFetch) {
+      window.fetch = function (input) {
+        var p = origFetch.apply(this, arguments);
+        try {
+          var url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (CART_WRITE.test(url)) { cartWriteStarted(); p.then(cartChanged, cartChanged); }
+        } catch (x) { /* never break the store */ }
+        return p;
+      };
+    }
+    if (window.XMLHttpRequest) {
+      var origOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        try {
+          if (CART_WRITE.test(String(url))) { cartWriteStarted(); this.addEventListener('loadend', cartChanged); }
+        } catch (x) { /* never break the store */ }
+        return origOpen.apply(this, arguments);
+      };
+    }
+    readCart();
+
+    // A quantity typed into the cart (drawer or cart page) that the cart never applied:
+    // the box shows the new number but, 3.5 seconds later, the cart still has the same
+    // number of units. Plus/minus buttons are not judged (no focus, so no "before" value).
+    var typedFrom = window.WeakMap ? new WeakMap() : null;
+    var CART_AREA = 'form[action$="/cart"],cart-drawer,cart-items,cart-drawer-items,[id*="cart"],[id*="Cart"],[class*="cart"],[class*="Cart"]';
+    function isCartQuantity(el) {
+      if (!typedFrom || !el || !el.matches || !el.matches('input')) return false;
+      if (el.type !== 'number' && !/quantity|updates/i.test(el.name || '')) return false;
+      if (el.closest('form[action*="/cart/add"]')) return false; // product page quantity, not the cart
+      return !!el.closest(CART_AREA);
+    }
+    document.addEventListener('focusin', function (e) {
+      try { if (isCartQuantity(e.target)) typedFrom.set(e.target, e.target.value); } catch (x) { /* never break the store */ }
+    }, true);
+    document.addEventListener('change', function (e) {
+      try {
+        var el = e.target;
+        if (!isCartQuantity(el)) return;
+        var before = parseInt(typedFrom.get(el), 10);
+        var typed = parseInt(el.value, 10);
+        typedFrom.set(el, el.value);
+        var base = cart.count;
+        if (!isFinite(before) || !isFinite(typed) || before === typed || base === null) return;
+        setTimeout(function () {
+          readCart(function (now) {
+            if (now !== null && now === base) {
+              send('cart_update_failed', { element: describe(el), error_message: 'typed ' + typed + ', cart kept ' + base + ' units' }, describe(el));
+            }
+          });
+        }, 3500);
       } catch (x) { /* never break the store */ }
     }, true);
   } catch (err) { /* never break the store */ }
