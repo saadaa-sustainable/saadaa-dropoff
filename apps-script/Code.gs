@@ -57,6 +57,8 @@ var DEFAULTS = {
   EVENT_ADD_SHIPPING_INFO: 'add_shipping_info',
   EVENT_ADD_PAYMENT_INFO: 'add_payment_info',
   EVENT_PURCHASE: 'purchase',
+  EVENT_REMOVE_FROM_CART: 'remove_from_cart',
+  EVENT_SEARCH: 'search',
   PRODUCT_PATH_FRAGMENT: '/products/'
 };
 
@@ -476,9 +478,134 @@ function byTemplate_(breakdown) {
   return out;
 }
 
+/* ---- Cart removals ---- */
+
+var REMOVAL_MAX_PAGES = 300;
+
+/**
+ * -> { device: { d: { add, remove } }, page: { path: { add, remove } } } in sessions.
+ * Two reports, so a session that added on two pages is still one session per device.
+ * GA4 has no item-level removal metric, so pages are where the removal happened.
+ */
+function fetchRemovals_(cfg, win) {
+  var events = [cfg.EVENT_ADD_TO_CART, cfg.EVENT_REMOVE_FROM_CART];
+  var out = { device: {}, page: {} };
+  function add(map, key, ev, n) {
+    var m = map[key] || (map[key] = { add: 0, remove: 0 });
+    if (ev === cfg.EVENT_REMOVE_FROM_CART) m.remove += n; else m.add += n;
+  }
+  ga4Report_(cfg, win, ['deviceCategory', 'eventName'], events, 1000).forEach(function (r) {
+    var n = Number(r.metricValues[0].value || 0);
+    add(out.device, r.dimensionValues[0].value || '(not set)', r.dimensionValues[1].value, n);
+    add(out.device, 'all devices', r.dimensionValues[1].value, n);
+  });
+  ga4Report_(cfg, win, ['pagePath', 'eventName'], events, 10000).forEach(function (r) {
+    var path = String(r.dimensionValues[0].value || '(not set)').split('?')[0].toLowerCase();
+    add(out.page, path, r.dimensionValues[1].value, Number(r.metricValues[0].value || 0));
+  });
+  return out;
+}
+
+function removalRows_(now, yest) {
+  var rows = [];
+  ['device', 'page'].forEach(function (scope) {
+    var list = Object.keys(now[scope]).map(function (v) {
+      var n = now[scope][v];
+      var y = yest ? (yest[scope][v] || { add: 0, remove: 0 }) : null;
+      return {
+        scope: scope, value: String(v).slice(0, 300), add_sessions: n.add, remove_sessions: n.remove,
+        y_add_sessions: y ? y.add : null, y_remove_sessions: y ? y.remove : null
+      };
+    }).filter(function (r) { return r.add_sessions > 0 || r.remove_sessions > 0; });
+    list.sort(function (a, b) { return b.remove_sessions - a.remove_sessions || b.add_sessions - a.add_sessions; });
+    rows = rows.concat(scope === 'page' ? list.slice(0, REMOVAL_MAX_PAGES) : list);
+  });
+  return rows;
+}
+
+/* ---- On-site search ---- */
+
+var SEARCH_MAX_TERMS = 200;
+
+/** '+cottn%20Pant ' -> 'cottn pant'; emails and long numbers removed. */
+function searchTerm_(raw) {
+  var s = String(raw || '').replace(/\+/g, ' ');
+  try { s = decodeURIComponent(s); } catch (e) { /* keep as is */ }
+  s = s.toLowerCase().replace(/\s+/g, ' ').trim()
+    .replace(/\S+@\S+/g, '[email]').replace(/\d{6,}/g, '#');
+  return s && s !== '(not set)' ? s.slice(0, 100) : '';
+}
+function queryParam_(url, name) {
+  var m = String(url || '').match(new RegExp('[?&]' + name + '=([^&#]*)'));
+  return m ? m[1] : '';
+}
+
+/**
+ * -> { term: { searches, clicks, atc } } in sessions.
+ *   searches  sessions with a search event for the term (GA4 search_term)
+ *   clicks    sessions that opened a product from its results: predictive search links
+ *             carry the term as _psq=; full results pages are the referrer (/search?q=)
+ *   atc       sessions that added to cart on a product reached that way
+ * A session that opened two results counts twice in clicks; small at this volume.
+ */
+function fetchSearches_(cfg, win) {
+  var out = {};
+  function get(t) { return out[t] || (out[t] = { searches: 0, clicks: 0, atc: 0 }); }
+  function tally(term, ev, n) {
+    if (!term) return;
+    if (ev === cfg.EVENT_ADD_TO_CART) get(term).atc += n; else get(term).clicks += n;
+  }
+  var pvAtc = [cfg.EVENT_PAGE_VIEW, cfg.EVENT_ADD_TO_CART];
+
+  ga4Report_(cfg, win, ['searchTerm'], [cfg.EVENT_SEARCH], 5000).forEach(function (r) {
+    var t = searchTerm_(r.dimensionValues[0].value);
+    if (t) get(t).searches += Number(r.metricValues[0].value || 0);
+  });
+  ga4Report_(cfg, win, ['pagePathPlusQueryString', 'eventName'], pvAtc, 10000,
+    [strFilter_('pagePathPlusQueryString', 'CONTAINS', '_psq=')]).forEach(function (r) {
+    tally(searchTerm_(queryParam_(r.dimensionValues[0].value, '_psq')), r.dimensionValues[1].value,
+      Number(r.metricValues[0].value || 0));
+  });
+  ga4Report_(cfg, win, ['pageReferrer', 'pagePathPlusQueryString', 'eventName'], pvAtc, 10000,
+    [strFilter_('pageReferrer', 'CONTAINS', '/search?'), strFilter_('pagePath', 'CONTAINS', '/products/')])
+    .forEach(function (r) {
+      if (queryParam_(r.dimensionValues[1].value, '_psq')) return; // counted above
+      tally(searchTerm_(queryParam_(r.dimensionValues[0].value, 'q')), r.dimensionValues[2].value,
+        Number(r.metricValues[0].value || 0));
+    });
+  return out;
+}
+
+function searchRows_(now, yest) {
+  return Object.keys(now).map(function (t) {
+    var n = now[t];
+    var y = yest ? (yest[t] || { searches: 0, clicks: 0, atc: 0 }) : null;
+    return {
+      term: t, searches: n.searches, product_clicks: n.clicks, add_to_cart: n.atc,
+      y_searches: y ? y.searches : null, y_product_clicks: y ? y.clicks : null, y_add_to_cart: y ? y.atc : null
+    };
+  }).sort(function (a, b) {
+    return (b.searches + b.product_clicks) - (a.searches + a.product_clicks);
+  }).slice(0, SEARCH_MAX_TERMS);
+}
+
 /** Today's and yesterday's breakdowns for the dashboard. Never breaks the Slack report. */
 function fetchDashboardExtras_(cfg, win, yWin) {
-  var out = { traffic: [], collections: [] };
+  var out = { traffic: [], collections: [], removals: [], searches: [] };
+  try {
+    var rNow = fetchRemovals_(cfg, win);
+    var rYest = fetchRemovals_(cfg, yWin);
+    out.removals = removalRows_(rNow, Object.keys(rYest.device).length ? rYest : null);
+  } catch (e3) {
+    console.error('Removal breakdown failed (report continues): ' + e3);
+  }
+  try {
+    var sNow = fetchSearches_(cfg, win);
+    var sYest = fetchSearches_(cfg, yWin);
+    out.searches = searchRows_(sNow, Object.keys(sYest).length ? sYest : null);
+  } catch (e4) {
+    console.error('Search breakdown failed (report continues): ' + e4);
+  }
   try {
     for (var key in TRAFFIC_DIMENSIONS) {
       var now = fetchBreakdown_(cfg, win, TRAFFIC_DIMENSIONS[key]);
@@ -1203,6 +1330,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday, ex
     pages: pages,
     traffic: extras ? extras.traffic : [],
     collections: extras ? extras.collections : [],
+    removals: extras ? extras.removals || [] : [],
+    searches: extras ? extras.searches || [] : [],
     clarity: clarity.rows.filter(function (r) {
       return r.sessions >= cfg.CLARITY_STORE_MIN_SESSIONS;
     }).slice(0, cfg.MAX_STORED_CLARITY).map(function (r) {
@@ -1232,7 +1361,8 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday, ex
     throw new Error('Supabase rejected the run (HTTP ' + code + '): ' + res.getContentText().slice(0, 300));
   }
   console.log('Stored run ' + res.getContentText() + ' in Supabase (' + pages.length + ' pages, ' +
-    payload.traffic.length + ' traffic rows, ' + payload.collections.length + ' collections).');
+    payload.traffic.length + ' traffic rows, ' + payload.collections.length + ' collections, ' +
+    payload.removals.length + ' removal rows, ' + payload.searches.length + ' search terms).');
 }
 
 /* ========================================================================== */

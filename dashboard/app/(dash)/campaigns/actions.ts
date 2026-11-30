@@ -25,7 +25,7 @@ function times(form: FormData) {
 
 /** Pages re-read campaigns on every request; these are the ones that show them. */
 function refresh() {
-  for (const p of ['/campaigns', '/', '/funnel', '/traffic', '/checkout', '/collections', '/alerts', '/watch']) revalidatePath(p);
+  for (const p of ['/campaigns', '/', '/funnel', '/traffic', '/checkout', '/collections', '/search', '/cart', '/alerts', '/watch']) revalidatePath(p);
 }
 
 export async function addCampaign(form: FormData) {

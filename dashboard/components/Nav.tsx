@@ -10,6 +10,8 @@ const SECTIONS = [
       { href: '/', label: 'Overview' },
       { href: '/funnel', label: 'Funnel' },
       { href: '/collections', label: 'Collections & products' },
+      { href: '/search', label: 'Search' },
+      { href: '/cart', label: 'Cart' },
       { href: '/checkout', label: 'Checkout' },
       { href: '/traffic', label: 'Traffic' },
     ],

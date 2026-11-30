@@ -438,6 +438,73 @@ export async function getStepSessions(runIds: number[]): Promise<Map<number, Map
   return out;
 }
 
+/* ---------- Cart removals and search (one window, or totals over 24 h / 7 days) ---------- */
+
+export const PERIODS = { window: 0, '24h': 24, '7d': 168 } as const;
+export type Period = keyof typeof PERIODS;
+export const isPeriod = (v: unknown): v is Period => typeof v === 'string' && v in PERIODS;
+
+/** The run itself, or the non-overlapping runs that ended within `period` before its end. */
+export async function runsFor(run: Run, period: Period): Promise<Run[]> {
+  const hours = PERIODS[period];
+  if (!hours) return [run];
+  const end = new Date(run.windowEnd).getTime();
+  const all = await getRuns(Math.ceil(hours / 24) + 2);
+  return nonOverlapping(all.filter((r) =>
+    new Date(r.windowEnd).getTime() <= end && new Date(r.windowStart).getTime() >= end - hours * 3600000));
+}
+
+/** Sums yesterday columns; null when none of the runs had them. */
+const ySum = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+
+export type RemovalRow = {
+  value: string; addSessions: number; removeSessions: number;
+  yAddSessions: number | null; yRemoveSessions: number | null; runs: number;
+};
+
+export async function getRemovals(runIds: number[]): Promise<{ device: RemovalRow[]; page: RemovalRow[] }> {
+  await requireViewer();
+  const out = { device: [] as RemovalRow[], page: [] as RemovalRow[] };
+  if (!runIds.length) return out;
+  const rows = check<Row[]>(await db().rpc('removal_totals', { run_ids: runIds }), 'cart removals');
+  for (const r of rows) {
+    const row: RemovalRow = {
+      value: String(r.value),
+      addSessions: Number(r.add_sessions),
+      removeSessions: Number(r.remove_sessions),
+      yAddSessions: ySum(r.y_add_sessions),
+      yRemoveSessions: ySum(r.y_remove_sessions),
+      runs: Number(r.runs),
+    };
+    if (r.scope === 'device') out.device.push(row);
+    else out.page.push(row);
+  }
+  return out;
+}
+
+export type SearchRow = {
+  term: string; searches: number; productClicks: number; addToCart: number;
+  y: { searches: number; productClicks: number; addToCart: number } | null; runs: number;
+};
+
+export async function getSearches(runIds: number[]): Promise<SearchRow[]> {
+  await requireViewer();
+  if (!runIds.length) return [];
+  const rows = check<Row[]>(await db().rpc('search_totals', { run_ids: runIds }), 'searches');
+  return rows.map((r) => ({
+    term: String(r.term),
+    searches: Number(r.searches),
+    productClicks: Number(r.product_clicks),
+    addToCart: Number(r.add_to_cart),
+    y: r.y_searches === null || r.y_searches === undefined ? null : {
+      searches: Number(r.y_searches),
+      productClicks: Number(r.y_product_clicks ?? 0),
+      addToCart: Number(r.y_add_to_cart ?? 0),
+    },
+    runs: Number(r.runs),
+  }));
+}
+
 /* ---------- Campaign calendar ---------- */
 
 export type Campaign = { id: number; name: string; startsAt: string; endsAt: string; note: string | null; addedBy: string | null };
