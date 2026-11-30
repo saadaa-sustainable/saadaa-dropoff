@@ -20,6 +20,7 @@
  *     LOG_SPREADSHEET_ID     Sheet id for the run log (skip logging if empty)
  *     SUPABASE_URL           https://<ref>.supabase.co (skip storing if empty)
  *     SUPABASE_SECRET_KEY    Supabase secret (service role) key; never share it
+ *     SUPABASE_SCHEMA        schema holding the tables, e.g. dropoff (default public)
  *     WATCH_PATHS            comma-separated path fragments always shown,
  *                            e.g. /products/wide-leg-pants,/cart
  *     plus any key in DEFAULTS below to override it.
@@ -629,12 +630,25 @@ function fetchDashboardExtras_(cfg, win, yWin) {
   return out;
 }
 
+/**
+ * Headers for Supabase's REST API. A schema other than public (e.g. dropoff in a shared
+ * project) is chosen per request: Accept-Profile for reads, Content-Profile for writes.
+ */
+function supabaseHeaders_(cfg) {
+  var h = { apikey: cfg.SUPABASE_SECRET_KEY };
+  if (cfg.SUPABASE_SCHEMA && cfg.SUPABASE_SCHEMA !== 'public') {
+    h['Accept-Profile'] = cfg.SUPABASE_SCHEMA;
+    h['Content-Profile'] = cfg.SUPABASE_SCHEMA;
+  }
+  return h;
+}
+
 /** Watch list kept on the dashboard; merged with the WATCH_PATHS property. */
 function loadWatchItems_(cfg) {
   if (!cfg.SUPABASE_URL || !cfg.SUPABASE_SECRET_KEY) return [];
   try {
     var res = UrlFetchApp.fetch(cfg.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/watch_items?select=path', {
-      headers: { apikey: cfg.SUPABASE_SECRET_KEY }, muteHttpExceptions: true
+      headers: supabaseHeaders_(cfg), muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
       console.error('Could not read the dashboard watch list (HTTP ' + res.getResponseCode() + ').');
@@ -654,7 +668,7 @@ function loadCampaigns_(cfg) {
   try {
     var res = UrlFetchApp.fetch(cfg.SUPABASE_URL.replace(/\/+$/, '') +
       '/rest/v1/campaigns?select=name,starts_at,ends_at&order=starts_at.desc&limit=200', {
-      headers: { apikey: cfg.SUPABASE_SECRET_KEY }, muteHttpExceptions: true
+      headers: supabaseHeaders_(cfg), muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
       console.error('Could not read the dashboard campaigns (HTTP ' + res.getResponseCode() + ').');
@@ -1448,7 +1462,7 @@ function storeRun_(cfg, win, force, fr, pr, clarity, totals, totalsYesterday, ex
   var res = UrlFetchApp.fetch(cfg.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/ingest_run', {
     method: 'post',
     contentType: 'application/json',
-    headers: { apikey: cfg.SUPABASE_SECRET_KEY },
+    headers: supabaseHeaders_(cfg),
     payload: JSON.stringify({ p: payload }),
     muteHttpExceptions: true
   });
