@@ -127,8 +127,7 @@ function run_(force) {
       console.error('Clarity failed: ' + clarity.note);
     }
 
-    var text = buildMessage_(cfg, win, funnelResult, pageResult, clarity);
-    postSlack_(cfg.SLACK_WEBHOOK_URL, text);
+    postReport_(cfg.SLACK_WEBHOOK_URL, buildMessages_(cfg, win, funnelResult, pageResult, clarity));
 
     // Only mark the window as done after Slack accepted the message.
     if (!force) props.setProperty('STATE_LAST_WINDOW_END', String(win.endMs));
@@ -1134,104 +1133,201 @@ function shortPath_(p) {
   return p.length > 70 ? p.slice(0, 67) + '...' : p;
 }
 
-function buildMessage_(cfg, win, fr, pr, clarity) {
+/*
+ * The report is up to three Slack messages, each with one table: the funnel (with the
+ * header text), product pages, and Clarity. Slack's table block may be rejected for
+ * incoming webhooks or limited to one table per message, so each message is sent on its
+ * own and, if Slack rejects the table, sent again as a fixed-width text table.
+ */
+
+/** { headers: [], rows: [[...]], align: ['left'|'right', ...] } -> Slack table block. */
+function tableBlock_(t) {
+  var cell = function (v) {
+    return { type: 'raw_text', text: String(v === null || v === undefined || v === '' ? '–' : v) };
+  };
+  return {
+    type: 'table',
+    column_settings: t.align.map(function (a, i) { return i === 0 ? { is_wrapped: true } : { align: a }; }),
+    rows: [t.headers.map(cell)].concat(t.rows.map(function (r) { return r.map(cell); }))
+  };
+}
+
+/** The same table as fixed-width text in a code block. */
+function monoTable_(t) {
+  var all = [t.headers].concat(t.rows).map(function (r) {
+    return r.map(function (v) { return String(v === null || v === undefined || v === '' ? '–' : v); });
+  });
+  var widths = t.headers.map(function (_, i) {
+    return Math.max.apply(null, all.map(function (r) { return r[i].length; }));
+  });
+  var lines = all.map(function (r) {
+    return r.map(function (v, i) {
+      var pad = new Array(widths[i] - v.length + 1).join(' ');
+      return t.align[i] === 'right' ? pad + v : v + pad;
+    }).join('  ').replace(/\s+$/, '');
+  });
+  return '```\n' + lines.join('\n') + '\n```';
+}
+
+function section_(text) {
+  return { type: 'section', text: { type: 'mrkdwn', text: String(text).slice(0, 2900) } };
+}
+
+/** One message: intro lines, an optional table, closing lines. */
+function message_(intro, table, outro) {
+  var head = intro.filter(function (l) { return l; }).join('\n');
+  var tail = (outro || []).filter(function (l) { return l; }).join('\n');
+  var blocks = [];
+  var fallback = [];
+  if (head) { blocks.push(section_(head)); fallback.push(section_(head)); }
+  if (table) {
+    blocks.push(tableBlock_(table));
+    fallback.push(section_(monoTable_(table)));
+  }
+  if (tail) { blocks.push(section_(tail)); fallback.push(section_(tail)); }
+  return { text: String(intro[0] || 'Website drop-off report').replace(/[*_]/g, ''), blocks: blocks, fallback: fallback };
+}
+
+function flagMark_(flag) {
+  return flag === 'down' ? '🔴' : flag === 'up' ? '🟢' : '';
+}
+
+function buildMessages_(cfg, win, fr, pr, clarity) {
   var tz = cfg.GA4_TIMEZONE;
   var hours = Math.round((win.endMs - win.startMs) / HOUR_MS);
-  var L = [];
-  L.push('*Website drop-off report: ' +
+  var title = '*Website drop-off report: ' +
     Utilities.formatDate(new Date(win.startMs), tz, 'd MMM, HH:mm') + ' to ' +
-    Utilities.formatDate(new Date(win.endMs), tz, 'HH:mm') + ' (' + hours + ' h)*');
+    Utilities.formatDate(new Date(win.endMs), tz, 'HH:mm') + ' (' + hours + ' h)*';
+  var messages = [];
 
   if (fr.noData) {
-    L.push(':hourglass: GA4 has no data for this window yet. Raise `LAG_HOURS` (now ' +
-      cfg.LAG_HOURS + ') if this keeps happening.');
+    messages.push(message_([title, ':hourglass: GA4 has no data for this window yet. Raise `LAG_HOURS` (now ' +
+      cfg.LAG_HOURS + ') if this keeps happening.'], null));
   } else {
-    if (fr.nBase === 0) {
-      L.push('_No baseline data found for yesterday or last week, so only current numbers are shown._');
-    } else {
-      L.push('_Compared with the same time slot yesterday and 7 days ago. Changes are relative._');
-    }
-    var saleNote = campaignNote_(cfg, win);
-    if (saleNote) L.push(saleNote);
+    var intro = [title];
+    intro.push(fr.nBase === 0
+      ? '_No baseline data found for yesterday or last week, so only current numbers are shown._'
+      : '_Sessions at each step · share that continued from the step before (change vs the same slot yesterday and 7 days ago)._');
+    intro.push(campaignNote_(cfg, win));
     if (fr.incomplete) {
-      L.push(':warning: Only ' + num_(fr.curTotal) + ' sessions against a usual ' + num_(fr.baseAvgTotal) +
+      intro.push(':warning: Only ' + num_(fr.curTotal) + ' sessions against a usual ' + num_(fr.baseAvgTotal) +
         '. GA4 has probably not finished processing this window, so nothing is flagged. ' +
         'Raise `LAG_HOURS` (now ' + cfg.LAG_HOURS + ') if this repeats.');
     }
 
-    L.push('');
-    L.push('*Funnel by device* (sessions, then step conversion)');
-    fr.lines.forEach(function (line) {
-      if (!line.steps[0].count && line.device !== 'all devices') return;
-      var parts = line.steps.map(function (s, i) {
-        if (i === 0) return s.label + ' ' + num_(s.count);
-        var t = s.label + ' ' + num_(s.count) + ' (' + pct_(s.rate);
-        if (s.change !== null) t += ', ' + change_(s.change);
-        t += ')';
-        if (s.flag === 'down') t += ' :red_circle:';
-        if (s.flag === 'up') t += ' :large_green_circle:';
-        return t;
+    // Funnel: one row per step, one column per device.
+    var lines = fr.lines.filter(function (l) { return l.device === 'all devices' || l.steps[0].count; });
+    var funnel = {
+      headers: ['Step'].concat(lines.map(function (l) { return l.device; })),
+      align: ['left'].concat(lines.map(function () { return 'right'; })),
+      rows: (lines[0] ? lines[0].steps : []).map(function (s0, i) {
+        return [s0.label].concat(lines.map(function (l) {
+          var s = l.steps[i];
+          if (i === 0) return num_(s.count);
+          var t = num_(s.count) + ' · ' + pct_(s.rate);
+          if (s.change !== null) t += ' (' + change_(s.change) + ')';
+          var mark = flagMark_(s.flag);
+          return mark ? t + ' ' + mark : t;
+        }));
+      })
+    };
+    messages.push(message_(intro, funnel));
+
+    // Product pages: worse, better and watched in one table.
+    var pageRows = [];
+    var addPages = function (list, status) {
+      list.forEach(function (p) {
+        pageRows.push([shortPath_(p.path), p.device, pct_(p.rate), p.baseRate === null ? '' : pct_(p.baseRate),
+          change_(p.change), num_(p.views), status]);
       });
-      L.push('• *' + line.device + '*: ' + parts.join(' → '));
-    });
-
-    function pageLine(p) {
-      var t = '• `' + shortPath_(p.path) + '` on ' + p.device + ': add-to-cart ' + pct_(p.rate);
-      if (p.baseRate !== null) t += ' vs usual ' + pct_(p.baseRate);
-      if (p.change !== null) t += ' (' + change_(p.change) + ')';
-      t += ', ' + num_(p.views) + ' sessions';
-      if (p.baseViewsAvg) t += ' (usual ' + num_(p.baseViewsAvg) + ')';
-      return t;
-    }
-
+    };
     if (!fr.incomplete) {
-      L.push('');
-      if (pr.worse.length) {
-        L.push('*Product pages that got worse* :red_circle: (' + pr.worse.length + ' of ' + pr.worseTotal + ')');
-        pr.worse.forEach(function (p) { L.push(pageLine(p)); });
-      } else {
-        L.push('*Product pages that got worse:* none above the ' + cfg.PAGE_CHANGE_PCT + '% threshold.');
-      }
-      if (pr.better.length) {
-        L.push('');
-        L.push('*Product pages that improved* :large_green_circle: (' + pr.better.length + ' of ' + pr.betterTotal + ')');
-        pr.better.forEach(function (p) { L.push(pageLine(p)); });
-      }
+      addPages(pr.worse, '🔴 worse');
+      addPages(pr.better, '🟢 better');
     }
-
-    if (cfg.WATCH.length) {
-      L.push('');
-      L.push('*Watch list*');
-      if (pr.watch.length) pr.watch.forEach(function (p) { L.push(pageLine(p)); });
-      else L.push('• No traffic on the watched pages in this window or the baseline.');
+    if (cfg.WATCH.length) addPages(pr.watch, '👁 watched');
+    if (pageRows.length) {
+      messages.push(message_([
+        '*Product pages: add-to-cart rate vs usual*',
+        fr.incomplete ? '' : '_' + pr.worse.length + ' of ' + pr.worseTotal + ' worse and ' + pr.better.length +
+          ' of ' + pr.betterTotal + ' better past the ' + cfg.PAGE_CHANGE_PCT + '% threshold' +
+          (cfg.WATCH.length ? ', plus the watch list' : '') + '._'
+      ], {
+        headers: ['Page', 'Device', 'Add to cart', 'Usual', 'Change', 'Sessions', 'Status'],
+        align: ['left', 'left', 'right', 'right', 'right', 'right', 'left'],
+        rows: pageRows
+      }));
+    } else if (!fr.incomplete) {
+      messages.push(message_(['*Product pages:* none moved past the ' + cfg.PAGE_CHANGE_PCT + '% threshold.' +
+        (cfg.WATCH.length ? ' No traffic on the watched pages in this window or the baseline.' : '')], null));
     }
   }
 
-  L.push('');
+  // Clarity: rolling 24 h, not this window.
   if (clarity.status === 'ok') {
-    L.push('*Clarity frustration signals ' + clarity.label +
-      '* (rolling last 24 h, not this window; % of sessions)');
     var top = clarityTop_(cfg, clarity.rows, 5);
-    if (!top.length) {
-      L.push('• No segment with ' + cfg.CLARITY_MIN_SESSIONS + '+ sessions showed frustration signals.');
-    }
-    top.forEach(function (r) {
-      var bits = [];
-      if (r.rage) bits.push('rage clicks ' + r.rage.toFixed(1) + '%');
-      if (r.dead) bits.push('dead clicks ' + r.dead.toFixed(1) + '%');
-      if (r.errorclick) bits.push('error clicks ' + r.errorclick.toFixed(1) + '%');
-      if (r.script) bits.push('script errors ' + r.script.toFixed(1) + '%');
-      if (r.quickback) bits.push('quick backs ' + r.quickback.toFixed(1) + '%');
-      L.push('• `' + shortPath_(r.key) + '`: ' + bits.join(', ') + ' (' + num_(r.sample) + '+ sessions)');
-    });
+    var cIntro = ['*Clarity frustration signals ' + clarity.label + '*',
+      '_Rolling last 24 h, not this window; % of sessions._'];
+    var cOutro = [];
     if (clarity.meta && clarity.meta.truncated) {
-      L.push('_Clarity returned its 1,000-row maximum, so this covers ' +
+      cOutro.push('_Clarity returned its 1,000-row maximum, so this covers ' +
         num_(clarity.meta.sessions_covered) + ' sessions, not all traffic._');
     }
+    var p1 = function (v) { return v ? v.toFixed(1) + '%' : ''; };
+    if (top.length) {
+      messages.push(message_(cIntro, {
+        headers: ['Segment', 'Rage clicks', 'Dead clicks', 'Error clicks', 'Script errors', 'Quick backs', 'Sessions'],
+        align: ['left', 'right', 'right', 'right', 'right', 'right', 'right'],
+        rows: top.map(function (r) {
+          return [shortPath_(r.key), p1(r.rage), p1(r.dead), p1(r.errorclick), p1(r.script), p1(r.quickback),
+            num_(r.sample) + '+'];
+        })
+      }, cOutro));
+    } else {
+      cIntro.push('No segment with ' + cfg.CLARITY_MIN_SESSIONS + '+ sessions showed frustration signals.');
+      messages.push(message_(cIntro, null, cOutro));
+    }
   } else {
-    L.push('_Clarity: ' + (clarity.note || 'not available this run') + '_');
+    messages.push(message_(['_Clarity: ' + (clarity.note || 'not available this run') + '_'], null));
   }
-  return L.join('\n');
+  return messages;
+}
+
+/** Posts one message; if Slack rejects the table, posts the fixed-width version instead. */
+function postMessage_(webhookUrl, msg) {
+  var send = function (blocks) {
+    return UrlFetchApp.fetch(webhookUrl, {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ text: msg.text, blocks: blocks })
+    });
+  };
+  var res = send(msg.blocks);
+  if (res.getResponseCode() === 200) return 'table';
+  console.warn('Slack rejected the table (HTTP ' + res.getResponseCode() + ': ' +
+    res.getContentText().slice(0, 200) + '). Sending the text version.');
+  res = send(msg.fallback);
+  if (res.getResponseCode() !== 200) {
+    throw new Error('Slack rejected the message (HTTP ' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 300));
+  }
+  return 'text';
+}
+
+/**
+ * Posts the report. The first message must arrive (the window is only marked as done
+ * after it); a later one failing is logged so the window is not reported twice.
+ */
+function postReport_(webhookUrl, messages) {
+  messages.forEach(function (m, i) {
+    if (i === 0) {
+      console.log('Slack message 1 sent as ' + postMessage_(webhookUrl, m) + '.');
+      return;
+    }
+    try {
+      console.log('Slack message ' + (i + 1) + ' sent as ' + postMessage_(webhookUrl, m) + '.');
+    } catch (e) {
+      console.error('Slack message ' + (i + 1) + ' failed (report continues): ' + e);
+    }
+  });
 }
 
 function postSlack_(webhookUrl, text) {
