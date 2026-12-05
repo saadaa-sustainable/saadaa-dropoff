@@ -633,9 +633,13 @@ function fetchDashboardExtras_(cfg, win, yWin) {
 /**
  * Headers for Supabase's REST API. A schema other than public (e.g. dropoff in a shared
  * project) is chosen per request: Accept-Profile for reads, Content-Profile for writes.
+ * Never log these: they carry the secret key.
  */
 function supabaseHeaders_(cfg) {
   var h = { apikey: cfg.SUPABASE_SECRET_KEY };
+  // Legacy JWT keys (eyJ...) only act as service_role when also sent as a bearer token;
+  // new sb_secret_ keys must not be sent that way.
+  if (/^eyJ/.test(cfg.SUPABASE_SECRET_KEY)) h.Authorization = 'Bearer ' + cfg.SUPABASE_SECRET_KEY;
   if (cfg.SUPABASE_SCHEMA && cfg.SUPABASE_SCHEMA !== 'public') {
     h['Accept-Profile'] = cfg.SUPABASE_SCHEMA;
     h['Content-Profile'] = cfg.SUPABASE_SCHEMA;
