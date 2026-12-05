@@ -8,8 +8,8 @@ let client: Client | null = null;
 
 /**
  * Server-only client with the secret key. The tables deny every browser key.
- * SUPABASE_SCHEMA: "dropoff" in the shared shopify-product-lister project; defaults to
- * "public" (the original saadaa-dropoff-dashboard project).
+ * SUPABASE_SCHEMA: "dropoff" in the shared shopify-product-lister project (defaults to
+ * "public" for a project of its own).
  */
 export function db(): Client {
   if (!client) {

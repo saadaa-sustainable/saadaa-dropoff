@@ -1,7 +1,7 @@
 # SAADAA drop-off dashboard
 
 Next.js 16 app that shows what the Apps Script drop-off bot stores in Supabase
-(`saadaa-dropoff-dashboard`): the 3-hour GA4 funnel, flagged product pages, Clarity
+(project `shopify-product-lister`, schema `dropoff`): the 3-hour GA4 funnel, flagged product pages, Clarity
 frustration signals and every alert. Styled after Shopify admin.
 
 The browser never talks to Supabase, GA4 or Clarity. Pages are rendered on the
@@ -45,6 +45,6 @@ A production build without them refuses to serve any page.
 ## Deploy on Vercel
 
 1. Import this folder as a project (root directory `dashboard`), framework Next.js.
-2. Environment variables: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `AUTH_SECRET`,
+2. Environment variables: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `SUPABASE_SCHEMA` (`dropoff`), `AUTH_SECRET`,
    `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, optionally `CLARITY_PROJECT_URL`.
 3. Deploy, then add the production callback URL to the OAuth client.
