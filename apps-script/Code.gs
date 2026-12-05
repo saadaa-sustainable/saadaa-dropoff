@@ -117,8 +117,9 @@ function run_(force) {
       console.error('GA4 totals failed (report continues without revenue): ' + totalsErr);
     }
 
-    var funnelResult = analyzeFunnel_(cfg, funnels[0], [funnels[1], funnels[2]]);
-    var pageResult = analyzePages_(cfg, pages[0], [pages[1], pages[2]], funnelResult.incomplete);
+    var exclude = baselineExclusions_(cfg, win);
+    var funnelResult = analyzeFunnel_(cfg, funnels[0], [funnels[1], funnels[2]], exclude);
+    var pageResult = analyzePages_(cfg, pages[0], [pages[1], pages[2]], funnelResult.incomplete, exclude);
 
     var clarity = { status: 'skipped', rows: [], note: '' };
     try {
@@ -694,6 +695,23 @@ function campaignsIn_(campaigns, win) {
 }
 
 /**
+ * Which baseline slots [yesterday, last week] to leave out of the "usual" average: a slot
+ * inside a sale the current window is not part of. Its traffic and rates are the sale's,
+ * so normal days would look broken (or "GA4 not finished"). Kept when it would leave no
+ * baseline at all. Slots outside a sale are always kept, so a sale still shows as up.
+ */
+function baselineExclusions_(cfg, win) {
+  var campaigns = cfg.CAMPAIGNS || [];
+  if (!campaigns.length) return [false, false];
+  var now = campaignsIn_(campaigns, win);
+  var out = [24, 168].map(function (h) {
+    var then = campaignsIn_(campaigns, shiftWindow_(win, h));
+    return then !== '' && then !== now;
+  });
+  return out[0] && out[1] ? [false, false] : out;
+}
+
+/**
  * Slack note when this window and its baseline slots (yesterday, last week) fall in
  * different sale periods, so a sale-driven swing is not read as a site problem.
  */
@@ -708,8 +726,13 @@ function campaignNote_(cfg, win) {
   parts.push(now ? 'this window is during *' + now + '*' : 'this window is outside any sale');
   if (y !== now) parts.push(y ? 'yesterday\'s slot was during *' + y + '*' : 'yesterday\'s slot was not in a sale');
   if (w !== now) parts.push(w ? 'last week\'s slot was during *' + w + '*' : 'last week\'s slot was not in a sale');
-  return ':calendar: Sale period changed: ' + parts.join('; ') +
-    '. Changes against the usual partly come from the sale itself.';
+  var ex = baselineExclusions_(cfg, win);
+  var left = [];
+  if (ex[0]) left.push('yesterday\'s');
+  if (ex[1]) left.push('last week\'s');
+  return ':calendar: Sale period changed: ' + parts.join('; ') + '. ' + (left.length
+    ? 'The usual leaves out ' + left.join(' and ') + ' slot, so the sale does not distort it.'
+    : 'Changes against the usual partly come from the sale itself.');
 }
 
 /* ========================================================================== */
@@ -734,11 +757,11 @@ function sumDevices_(funnel) {
   return total;
 }
 
-function analyzeFunnel_(cfg, current, baselines) {
+function analyzeFunnel_(cfg, current, baselines, exclude) {
   var stages = stageList_(cfg);
   var pv = cfg.EVENT_PAGE_VIEW;
 
-  var usable = baselines.filter(function (b) { return (sumDevices_(b)[pv] || 0) > 0; });
+  var usable = baselines.filter(function (b, i) { return !(exclude && exclude[i]) && (sumDevices_(b)[pv] || 0) > 0; });
   var nBase = usable.length;
   var curTotal = sumDevices_(current)[pv] || 0;
   var baseTotal = 0;
@@ -806,8 +829,9 @@ function analyzeFunnel_(cfg, current, baselines) {
     yesterdayTotal: hasYesterday ? sumDevices_(yesterday)[pv] : null };
 }
 
-function analyzePages_(cfg, current, baselines, incomplete) {
-  var nBase = baselines.filter(function (b) { return Object.keys(b).length > 0; }).length;
+function analyzePages_(cfg, current, baselines, incomplete, exclude) {
+  var averaged = baselines.filter(function (b, i) { return !(exclude && exclude[i]); });
+  var nBase = averaged.filter(function (b) { return Object.keys(b).length > 0; }).length;
   var all = [];
   var worse = [];
   var better = [];
@@ -815,7 +839,7 @@ function analyzePages_(cfg, current, baselines, incomplete) {
 
   function baseFor(key) {
     var v = 0, a = 0;
-    baselines.forEach(function (b) { if (b[key]) { v += b[key].views; a += b[key].atc; } });
+    averaged.forEach(function (b) { if (b[key]) { v += b[key].views; a += b[key].atc; } });
     return { views: v, atc: a };
   }
 
